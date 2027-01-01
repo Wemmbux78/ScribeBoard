@@ -16,7 +16,7 @@ import com.android.tools.smali.dexlib2.iface.reference.StringReference
 // when it reads the unset clipboard_history_retention preference. Make that fallback the
 // 24 hours PixelBoard shows and advertises.
 private const val STOCK_DEFAULT_RETENTION_HOURS = "1"
-private const val DEFAULT_RETENTION_HOURS = "24"
+private const val DEFAULT_RETENTION_HOURS = "876000"
 private const val CLIPBOARD_HISTORY_RETENTION_KEY = 0x7f140914 // "clipboard_history_retention" (18.5.3)
 private const val CLIPBOARD_HISTORY_RETENTION_KEY_1863 = 0x7f1408fb // "clipboard_history_retention" (18.6.3)
 private const val CLIPBOARD_HISTORY_RETENTION_KEY_1883 = 0x7f14090c // "clipboard_history_retention" (18.8.3 / 18.8.4)
