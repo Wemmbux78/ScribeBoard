@@ -67,7 +67,7 @@ class GboardClipboardRecentLimitPatchSourceTest {
                 "features/clipboard/GboardClipboardDefaultRetentionPatch.kt",
         )
         assertTrue(source.contains("private const val STOCK_DEFAULT_RETENTION_HOURS = \"1\""))
-        assertTrue(source.contains("private const val DEFAULT_RETENTION_HOURS = \"24\""))
+        assertTrue(source.contains("private const val DEFAULT_RETENTION_HOURS = \"876000\""))
         assertTrue(source.contains("private const val CLIPBOARD_HISTORY_RETENTION_KEY = 0x7f140914"))
         assertTrue(source.contains("private const val CLIPBOARD_HISTORY_RETENTION_KEY_1863 = 0x7f1408fb"))
         assertTrue(source.contains("CLIPBOARD_RETENTION_GETTER_1863"))
@@ -84,7 +84,7 @@ class GboardClipboardRecentLimitPatchSourceTest {
             "extensions/extension/src/main/java/com/akshaykadam/pixelboard/extension/" +
                 "clipboard/GboardClipboardHistorySettings.java",
         )
-        assertTrue(extensionSettings.contains("DEFAULT_DURATION = DURATION_24_HOURS;"))
+        assertTrue(extensionSettings.contains("DEFAULT_DURATION = DURATION_NEVER;"))
     }
 
     @Test
