@@ -318,7 +318,7 @@ fi
     --patches="$MPP_PATH" \
     --options-file="$BUILD_STAGE/options.json" \
     --striplibs=arm64-v8a \
-    --signer="PixelBoard" \
+    --signer="ScribeBoard" \
     --keystore="$KEYSTORE_PATH" \
     --keystore-password="$KEYSTORE_PASSWORD" \
     --keystore-entry-alias="$KEYSTORE_ALIAS" \
@@ -367,4 +367,5 @@ if [[ -n "${PATCH_VERSION:-}" ]]; then
     cp output/PixelBoard.apk "output/PixelBoard-${PATCH_VERSION}.apk"
 fi
 
-echo "🎉 Successfully built output/PixelBoard.apk!"
+cp output/PixelBoard.apk output/ScribeBoard.apk
+echo "🎉 Successfully built output/ScribeBoard.apk!"
