@@ -219,7 +219,11 @@ public final class GboardExpressiveLookRuntime {
 
     public static void onKeyboardView(View view) {
         try {
-            if (view == null || !GboardExpressiveLookSettings.isEnabled(view.getContext())) {
+            if (view == null) {
+                return;
+            }
+            ScribeBoardStudioRuntime.onKeyboardView(view);
+            if (!GboardExpressiveLookSettings.isEnabled(view.getContext())) {
                 return;
             }
             // Runs after the module has applied its rounded outline.
@@ -263,6 +267,9 @@ public final class GboardExpressiveLookRuntime {
                 if (key != null && !pressed) {
                     keyPressStates.remove(key);
                 }
+                return;
+            }
+            if (ScribeBoardStudioRuntime.onSoftKeyPressed(key, pressed)) {
                 return;
             }
             if (!GboardExpressiveLookSettings.isEnabled(key.getContext())
@@ -320,6 +327,7 @@ public final class GboardExpressiveLookRuntime {
      */
     public static void onPopupView(View popup) {
         try {
+            ScribeBoardStudioRuntime.onPopupView(popup);
             if (popup == null
                     || !GboardExpressiveLookSettings.isEnabled(popup.getContext())
                     || !GboardExpressiveLookSettings.isKeyBounceEnabled(popup.getContext())
@@ -385,6 +393,7 @@ public final class GboardExpressiveLookRuntime {
                 targets.toolbarHolder = new WeakReference<View>(toolbarHolder);
             }
             targets.onPreDraw();
+            ScribeBoardStudioRuntime.applyToKeyboardRoot(root);
             if (!isInsideToolbarHolder(view, targets.toolbarHolder.get())) {
                 animateKeyboardEntrance(view, targets.entrance);
             }

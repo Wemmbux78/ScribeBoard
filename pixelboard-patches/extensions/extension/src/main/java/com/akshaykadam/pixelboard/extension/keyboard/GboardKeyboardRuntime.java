@@ -22,11 +22,7 @@ public final class GboardKeyboardRuntime {
         if (view == null) {
             return false;
         }
-        try {
-            return view.performHapticFeedback(feedbackConstant, 1 /* FLAG_IGNORE_GLOBAL_SETTING */);
-        } catch (Throwable t) {
-            return view.performHapticFeedback(feedbackConstant);
-        }
+        return ScribeBoardStudioRuntime.performConfiguredHapticFeedback(view, feedbackConstant);
     }
 
     /**
