@@ -2,7 +2,7 @@
  * PixelBoard - Gboard Enhancement Mod
  *
  * Maintained and customized by Akshay Kadam (@Akshayykadam)
- * Repository: https://github.com/Akshayykadam/PixelBoard
+ * Repository: https://github.com/Wemmbux78/ScribeBoard
  * Licensed under the GNU General Public License v3.0 (GPLv3)
  */
 package com.akshaykadam.pixelboard.extension.updater;
@@ -48,9 +48,9 @@ public final class PixelBoardUpdateManager {
     private static final String TAG = "PixelBoardUpdate";
 
     public static final String GITHUB_REPO_API =
-            "https://api.github.com/repos/Akshayykadam/PixelBoard/releases/latest";
+            "https://api.github.com/repos/Wemmbux78/ScribeBoard/releases/latest";
     public static final String GITHUB_REPO_RELEASES_WEB =
-            "https://github.com/Akshayykadam/PixelBoard/releases";
+            "https://github.com/Wemmbux78/ScribeBoard/releases";
 
     private static final String PREF_NAME = "pixelboard_updates";
     private static final String PREF_KEY_AUTO_CHECK = "auto_check_updates";
@@ -171,7 +171,7 @@ public final class PixelBoardUpdateManager {
 
     public static boolean isAutoCheckEnabled(Context context) {
         SharedPreferences prefs = preferences(context);
-        return prefs == null || prefs.getBoolean(PREF_KEY_AUTO_CHECK, true);
+        return prefs != null && prefs.getBoolean(PREF_KEY_AUTO_CHECK, false);
     }
 
     public static void setAutoCheckEnabled(Context context, boolean enabled) {
