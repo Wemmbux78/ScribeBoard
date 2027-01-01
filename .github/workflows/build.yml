@@ -1,4 +1,4 @@
-name: Build & Test PixelBoard Patches
+name: Build ScribeBoard (.mpp & .apk)
 
 on:
   push:
@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      gboard_download_url:
+        description: 'Optional direct URL to Gboard 18.8.4 APK/APKM (leave empty to use gboard-base release)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -13,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & Test
+    name: Build, Test & Package ScribeBoard
     runs-on: ubuntu-latest
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,8 +36,8 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x pixelboard-patches/gradlew
+      - name: Grant execute permissions
+        run: chmod +x pixelboard-patches/gradlew build.sh
 
       - name: Run Unit Tests & Wiring Verification
         run: |
@@ -43,7 +48,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pixelboard-test-results
+          name: scribeboard-test-results
           path: pixelboard-patches/**/build/test-results/**/TEST-*.xml
           if-no-files-found: warn
 
@@ -51,9 +56,108 @@ jobs:
         run: |
           cd pixelboard-patches
           ./gradlew :patches:buildAndroid
+          cd ..
+          COMPILED_MPP=$(ls pixelboard-patches/patches/build/libs/patches-*.mpp | grep -v 'javadoc' | grep -v 'sources' | head -n 1)
+          mkdir -p patches
+          cp "$COMPILED_MPP" patches/PixelBoard.mpp
+          cp "$COMPILED_MPP" patches/ScribeBoard.mpp
 
-      - name: Upload Compiled Patch Bundle
+      - name: Upload Compiled Patch Bundle (.mpp)
         uses: actions/upload-artifact@v4
         with:
-          name: pixelboard-patches-bundle
-          path: pixelboard-patches/patches/build/libs/*.mpp
+          name: ScribeBoard-Patches-MPP
+          path: patches/ScribeBoard.mpp
+
+      - name: Fetch Base Gboard APK/APKM (from gboard-base release or input URL)
+        id: fetch_gboard
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_URL: ${{ github.event.inputs.gboard_download_url }}
+        run: |
+          mkdir -p input
+          FOUND_FILE=""
+          if [[ -n "$INPUT_URL" ]]; then
+            echo "Downloading base Gboard from provided URL..."
+            EXT="apk"
+            if [[ "$INPUT_URL" == *.apkm* ]]; then EXT="apkm"; fi
+            curl -fSL "$INPUT_URL" -o "input/gboard-base.$EXT"
+            FOUND_FILE="input/gboard-base.$EXT"
+          else
+            echo "Checking repository release tag 'gboard-base'..."
+            if gh release download gboard-base --dir input --pattern '*.apk' --pattern '*.apkm' 2>/dev/null; then
+              FOUND_FILE=$(ls input/*.apk input/*.apkm 2>/dev/null | head -n 1 || true)
+            fi
+          fi
+
+          if [[ -n "$FOUND_FILE" && -f "$FOUND_FILE" ]]; then
+            echo "has_gboard=true" >> "$GITHUB_OUTPUT"
+            echo "gboard_path=$FOUND_FILE" >> "$GITHUB_OUTPUT"
+            echo "✅ Found base Gboard: $FOUND_FILE"
+          else
+            echo "has_gboard=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ No gboard-base release asset found yet. Skipping APK build (MPP bundle was built successfully)."
+          fi
+
+      - name: Prepare APKEditor (if base file is .apkm)
+        if: steps.fetch_gboard.outputs.has_gboard == 'true'
+        run: |
+          if [[ "${{ steps.fetch_gboard.outputs.gboard_path }}" == *.apkm ]]; then
+            echo "Downloading APKEditor to merge .apkm bundle..."
+            APKEDITOR_URL=$(curl -fsSL https://api.github.com/repos/REAndroid/APKEditor/releases/latest \
+              | python3 -c "import json,sys; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if a['name'].endswith('.jar')][0])")
+            curl -fSL "$APKEDITOR_URL" -o tools/APKEditor.jar
+          fi
+
+      - name: Prepare Signing Keystore
+        if: steps.fetch_gboard.outputs.has_gboard == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.SCRIBEBOARD_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.SCRIBEBOARD_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SCRIBEBOARD_KEY_ALIAS }}
+        run: |
+          mkdir -p tools/patcher-data
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > tools/patcher-data/scribeboard.keystore
+            echo "PIXELBOARD_KEYSTORE_PATH=tools/patcher-data/scribeboard.keystore" >> "$GITHUB_ENV"
+            echo "PIXELBOARD_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "PIXELBOARD_KEYSTORE_ALIAS=${KEY_ALIAS:-scribeboard}" >> "$GITHUB_ENV"
+            echo "🔐 Using custom persistent ScribeBoard signing keystore."
+          else
+            echo "🔑 Generating ScribeBoard signing keystore for this build..."
+            keytool -genkeypair \
+              -keystore tools/patcher-data/scribeboard.keystore \
+              -alias scribeboard \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass scribeboard2027 -keypass scribeboard2027 \
+              -dname "CN=ScribeBoard, OU=SahilBhardwaj, O=ScribeBoard, L=Kaithal, ST=Haryana, C=IN"
+            echo "PIXELBOARD_KEYSTORE_PATH=tools/patcher-data/scribeboard.keystore" >> "$GITHUB_ENV"
+            echo "PIXELBOARD_KEYSTORE_PASSWORD=scribeboard2027" >> "$GITHUB_ENV"
+            echo "PIXELBOARD_KEYSTORE_ALIAS=scribeboard" >> "$GITHUB_ENV"
+          fi
+
+      - name: Patch & Sign ScribeBoard.apk
+        if: steps.fetch_gboard.outputs.has_gboard == 'true'
+        run: |
+          ./build.sh "${{ steps.fetch_gboard.outputs.gboard_path }}"
+          cp output/PixelBoard.apk output/ScribeBoard.apk
+          ls -lh output/ScribeBoard.apk
+
+      - name: Upload ScribeBoard.apk
+        if: steps.fetch_gboard.outputs.has_gboard == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScribeBoard-APK
+          path: output/ScribeBoard.apk
+
+      - name: Build Summary Instructions
+        if: steps.fetch_gboard.outputs.has_gboard != 'true'
+        run: |
+          {
+            echo "## ScribeBoard Patch Bundle Ready (.mpp)"
+            echo "Your custom ScribeBoard patches compiled and passed all unit tests!"
+            echo ""
+            echo "### To get direct \`ScribeBoard.apk\` downloads automatically:"
+            echo "1. Download official **Gboard 18.8.4.1022711984-release-arm64-v8a** (.apk or .apkm) from APKMirror."
+            echo "2. Create a Release in this repo tagged \`gboard-base\` and attach that Gboard file."
+            echo "3. Re-run this workflow — GitHub Actions will automatically output **ScribeBoard-APK**!"
+          } >> "$GITHUB_STEP_SUMMARY"
