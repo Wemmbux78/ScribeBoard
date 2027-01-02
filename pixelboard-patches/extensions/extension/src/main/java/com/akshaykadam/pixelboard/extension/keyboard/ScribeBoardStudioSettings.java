@@ -15,8 +15,8 @@ import android.graphics.Typeface;
 import android.util.Log;
 
 import com.akshaykadam.pixelboard.extension.settings.GboardExpressiveLookSettings;
-import com.akshaykadam.pixelboard.extension.settings.GboardRoundedKeysSettings;
 import com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettings;
+import com.akshaykadam.pixelboard.extension.settings.GboardRoundedKeysSettings;
 
 import org.json.JSONObject;
 
@@ -31,8 +31,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Battery-friendly, memory-cached settings store for ScribeBoard Studio:
- * per-key colors, group colors, OLED presets, 120Hz tap animations,
- * tactile haptic profiles, and custom keycap/popup font files (.ttf/.otf).
+ * per-key colors with independent Fill/Border/Label ON/OFF toggles, group colors,
+ * presets, 120Hz tap animations, tactile haptics, built-in Minecraft font, and
+ * custom imported (.ttf/.otf) keycap fonts.
  */
 public final class ScribeBoardStudioSettings {
     private static final String TAG = "ScribeBoardStudio";
@@ -46,7 +47,12 @@ public final class ScribeBoardStudioSettings {
     public static final String PREF_HAPTIC_STRENGTH = "scribe_haptic_strength";
     public static final String PREF_PER_KEY_JSON = "scribe_per_key_json";
     public static final String PREF_CUSTOM_FONT_NAME = "scribe_custom_font_name";
+    public static final String PREF_FONT_MODE = "scribe_font_mode";
     private static final String PREF_CLEAN_BASE_MIGRATED = "scribe_clean_base_v3";
+
+    public static final String FONT_MODE_DEFAULT = "default";
+    public static final String FONT_MODE_MINECRAFT = "minecraft";
+    public static final String FONT_MODE_CUSTOM = "custom";
 
     public static final String PRESET_STOCK = "stock";
     public static final String PRESET_OLED_STEALTH = "oled_stealth";
@@ -70,16 +76,29 @@ public final class ScribeBoardStudioSettings {
     public static final String GROUP_MODIFIERS = "__group_modifiers";
 
     private static final String CUSTOM_FONT_FILENAME = "scribeboard_custom_font.ttf";
+    private static final String MINECRAFT_FONT_FILENAME = "scribeboard_builtin_minecraft.otf";
 
-    /** Immutable resolved color triple for a single keycap. */
+    /** Immutable resolved color style for a single keycap with independent per-property toggles. */
     public static final class KeyStyle {
+        public final boolean fillEnabled;
         public final int fillColor;
+        public final boolean borderEnabled;
         public final int borderColor;
+        public final boolean textEnabled;
         public final int textColor;
 
         public KeyStyle(int fillColor, int borderColor, int textColor) {
+            this(true, fillColor, true, borderColor, true, textColor);
+        }
+
+        public KeyStyle(boolean fillEnabled, int fillColor,
+                boolean borderEnabled, int borderColor,
+                boolean textEnabled, int textColor) {
+            this.fillEnabled = fillEnabled;
             this.fillColor = fillColor;
+            this.borderEnabled = borderEnabled;
             this.borderColor = borderColor;
+            this.textEnabled = textEnabled;
             this.textColor = textColor;
         }
     }
@@ -94,12 +113,23 @@ public final class ScribeBoardStudioSettings {
         public final int keyBorderDp;
         public final String animStyle;
         public final String hapticStrength;
+        public final String fontMode;
         public final String customFontName;
         public final Map<String, KeyStyle> overrides;
 
         ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
                 int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
                 String customFontName, Map<String, KeyStyle> overrides) {
+            this(version, enabled, preset, oledBackground, keyRadiusDp, keyBorderDp,
+                    animStyle, hapticStrength,
+                    (customFontName != null && !customFontName.isEmpty())
+                            ? FONT_MODE_CUSTOM : FONT_MODE_DEFAULT,
+                    customFontName, overrides);
+        }
+
+        ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
+                int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
+                String fontMode, String customFontName, Map<String, KeyStyle> overrides) {
             this.version = version;
             this.enabled = enabled;
             this.preset = preset;
@@ -108,27 +138,25 @@ public final class ScribeBoardStudioSettings {
             this.keyBorderDp = keyBorderDp;
             this.animStyle = animStyle;
             this.hapticStrength = hapticStrength;
-            this.customFontName = customFontName;
+            this.fontMode = sanitizeFontMode(fontMode);
+            this.customFontName = customFontName != null ? customFontName : "";
             this.overrides = overrides;
         }
     }
 
     private static final AtomicInteger VERSION_GEN = new AtomicInteger(1);
     private static volatile ConfigSnapshot cachedSnapshot;
-    private static volatile boolean fontLoaded;
+    private static volatile String loadedFontMode;
     private static volatile Typeface cachedCustomFont;
 
-    // Sleek OLED Stealth preset (pure black backdrop, refined dark graphite keys)
     private static final KeyStyle STEALTH_NUMBER = new KeyStyle(0xFF1C1C1E, 0xFF343438, 0xFFE5E5EA);
     private static final KeyStyle STEALTH_LETTER = new KeyStyle(0xFF161618, 0xFF2A2A2E, 0xFFF5F5F7);
     private static final KeyStyle STEALTH_MODIFIER = new KeyStyle(0xFF242428, 0xFF3C3C42, 0xFFFFFFFF);
 
-    // Refined OLED Red & Purple preset (deeper crimson numbers, matte charcoal letters, indigo-purple modifiers)
     private static final KeyStyle NEON_NUMBER = new KeyStyle(0xFFB71C1C, 0x99FFFFFF, 0xFFFFFFFF);
     private static final KeyStyle NEON_LETTER = new KeyStyle(0xFF151517, 0xFF2E2E33, 0xFFF5F5F7);
     private static final KeyStyle NEON_MODIFIER = new KeyStyle(0xFF3B1578, 0xAA9C64FF, 0xFFFFFFFF);
 
-    // Clean OLED Monochrome preset (matches minimal black & white Good Lock icons)
     private static final KeyStyle MONO_NUMBER = new KeyStyle(0xFF141414, 0xCCFFFFFF, 0xFFFFFFFF);
     private static final KeyStyle MONO_LETTER = new KeyStyle(0xFF0A0A0A, 0x66FFFFFF, 0xFFFFFFFF);
     private static final KeyStyle MONO_MODIFIER = new KeyStyle(0xFF1E1E1E, 0xCCFFFFFF, 0xFFFFFFFF);
@@ -146,7 +174,7 @@ public final class ScribeBoardStudioSettings {
     }
 
     public static void invalidateFontCache() {
-        fontLoaded = false;
+        loadedFontMode = null;
         cachedCustomFont = null;
         VERSION_GEN.incrementAndGet();
     }
@@ -172,15 +200,33 @@ public final class ScribeBoardStudioSettings {
                 GboardRoundedKeysSettings.applyToGboardPreferences(context, false);
             }
         }
-        // Default to clean native Gboard look until user selects a preset or paints individual keys
+
         boolean enabled = prefs == null || prefs.getBoolean(PREF_ENABLED, true);
         String preset = prefs != null ? prefs.getString(PREF_PRESET, PRESET_STOCK) : PRESET_STOCK;
         boolean oledBg = prefs != null && prefs.getBoolean(PREF_OLED_BG, false);
-        int radiusDp = prefs != null ? prefs.getInt(PREF_KEY_RADIUS_DP, 8) : 8;
+        int radiusDp = prefs != null ? prefs.getInt(PREF_KEY_RADIUS_DP, 6) : 6;
         int borderDp = prefs != null ? prefs.getInt(PREF_KEY_BORDER_DP, 1) : 1;
         String anim = prefs != null ? prefs.getString(PREF_ANIM_STYLE, ANIM_OFF) : ANIM_OFF;
         String haptic = prefs != null ? prefs.getString(PREF_HAPTIC_STRENGTH, HAPTIC_DEFAULT) : HAPTIC_DEFAULT;
-        String fontName = prefs != null ? prefs.getString(PREF_CUSTOM_FONT_NAME, "") : "";
+
+        String importedName = prefs != null ? prefs.getString(PREF_CUSTOM_FONT_NAME, "") : "";
+        if (importedName == null) importedName = "";
+        String savedMode = prefs != null ? prefs.getString(PREF_FONT_MODE, null) : null;
+        String fontMode;
+        if (savedMode != null) {
+            fontMode = sanitizeFontMode(savedMode);
+        } else {
+            fontMode = importedName.isEmpty() ? FONT_MODE_DEFAULT : FONT_MODE_CUSTOM;
+        }
+        String activeFontDisplay;
+        if (FONT_MODE_MINECRAFT.equals(fontMode)) {
+            activeFontDisplay = ScribeBoardBuiltinFonts.MINECRAFT_DISPLAY_NAME;
+        } else if (FONT_MODE_CUSTOM.equals(fontMode)) {
+            activeFontDisplay = importedName.isEmpty() ? "Custom Font" : importedName;
+        } else {
+            activeFontDisplay = "";
+        }
+
         String rawJson = prefs != null ? prefs.getString(PREF_PER_KEY_JSON, "{}") : "{}";
         Map<String, KeyStyle> overrides = parseOverrides(rawJson);
 
@@ -193,7 +239,8 @@ public final class ScribeBoardStudioSettings {
                 clamp(borderDp, 0, 3),
                 sanitizeAnim(anim),
                 sanitizeHaptic(haptic),
-                fontName != null ? fontName : "",
+                fontMode,
+                activeFontDisplay,
                 Collections.unmodifiableMap(overrides));
         cachedSnapshot = snap;
         return snap;
@@ -266,6 +313,13 @@ public final class ScribeBoardStudioSettings {
 
     public static void setKeyOverride(Context context, String keyToken, int fillColor,
             int borderColor, int textColor) {
+        setKeyOverride(context, keyToken, true, fillColor, true, borderColor, true, textColor);
+    }
+
+    public static void setKeyOverride(Context context, String keyToken,
+            boolean fillEnabled, int fillColor,
+            boolean borderEnabled, int borderColor,
+            boolean textEnabled, int textColor) {
         SharedPreferences prefs = preferences(context);
         if (prefs == null || keyToken == null || keyToken.trim().isEmpty()) {
             return;
@@ -274,8 +328,11 @@ public final class ScribeBoardStudioSettings {
         try {
             JSONObject root = new JSONObject(prefs.getString(PREF_PER_KEY_JSON, "{}"));
             JSONObject entry = new JSONObject();
+            entry.put("fe", fillEnabled);
             entry.put("f", formatHex(fillColor));
+            entry.put("be", borderEnabled);
             entry.put("b", formatHex(borderColor));
+            entry.put("te", textEnabled);
             entry.put("t", formatHex(textColor));
             root.put(normalized, entry);
             prefs.edit()
@@ -314,7 +371,7 @@ public final class ScribeBoardStudioSettings {
 
     /**
      * Resolves the effective style for a key token with strict precedence:
-     * 1. Exact individual key override (e.g. "7", "n", "space", "enter") - works EVEN on Stock preset!
+     * 1. Exact individual key override (e.g. "7", "n", "space", "enter")
      * 2. Group override (GROUP_NUMBERS / GROUP_LETTERS / GROUP_MODIFIERS)
      * 3. Active OLED preset (returns null on Stock preset so untouched keys stay native Gboard)
      */
@@ -350,7 +407,6 @@ public final class ScribeBoardStudioSettings {
             if ("modifier".equals(category)) return MONO_MODIFIER;
             return MONO_LETTER;
         }
-        // OLED Neon (Refined Red & Purple)
         if ("number".equals(category)) return NEON_NUMBER;
         if ("modifier".equals(category)) return NEON_MODIFIER;
         return NEON_LETTER;
@@ -365,7 +421,7 @@ public final class ScribeBoardStudioSettings {
                 || !config.overrides.isEmpty();
     }
 
-    public static File getCustomFontFile(Context context) {
+    private static File resolveStorageFile(Context context, String fileName) {
         if (context == null) {
             return null;
         }
@@ -380,7 +436,82 @@ public final class ScribeBoardStudioSettings {
             }
         } catch (Throwable ignored) {
         }
-        return new File(storage.getFilesDir(), CUSTOM_FONT_FILENAME);
+        return new File(storage.getFilesDir(), fileName);
+    }
+
+    public static File getCustomFontFile(Context context) {
+        return resolveStorageFile(context, CUSTOM_FONT_FILENAME);
+    }
+
+    public static File getMinecraftFontFile(Context context) {
+        return resolveStorageFile(context, MINECRAFT_FONT_FILENAME);
+    }
+
+    public static boolean hasImportedCustomFont(Context context) {
+        File file = getCustomFontFile(context);
+        return file != null && file.isFile() && file.length() > 12;
+    }
+
+    public static String getImportedFontLabel(Context context) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs == null) return "";
+        String name = prefs.getString(PREF_CUSTOM_FONT_NAME, "");
+        return name != null ? name : "";
+    }
+
+    /** Switches between Default (Gboard), Minecraft (Built-in), and Custom Imported font. */
+    public static boolean setFontMode(Context context, String mode) {
+        if (context == null) {
+            return false;
+        }
+        String safe = sanitizeFontMode(mode);
+        if (FONT_MODE_MINECRAFT.equals(safe)) {
+            if (!ensureMinecraftFontExtracted(context)) {
+                return false;
+            }
+        } else if (FONT_MODE_CUSTOM.equals(safe)) {
+            if (!hasImportedCustomFont(context)) {
+                return false;
+            }
+        }
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putString(PREF_FONT_MODE, safe).apply();
+        }
+        invalidateFontCache();
+        invalidateCache();
+        return true;
+    }
+
+    private static boolean ensureMinecraftFontExtracted(Context context) {
+        File target = getMinecraftFontFile(context);
+        if (target == null) {
+            return false;
+        }
+        if (target.isFile() && target.length() > 1000) {
+            return true;
+        }
+        FileOutputStream fos = null;
+        try {
+            byte[] bytes = ScribeBoardBuiltinFonts.decodeMinecraftFont();
+            if (!isValidFontHeader(bytes)) {
+                return false;
+            }
+            fos = new FileOutputStream(target);
+            fos.write(bytes);
+            fos.flush();
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to extract built-in Minecraft font", t);
+            return false;
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     /** Validates and installs a user-selected .ttf or .otf font file. */
@@ -406,10 +537,13 @@ public final class ScribeBoardStudioSettings {
             if (prefs != null) {
                 String label = (displayName != null && !displayName.trim().isEmpty())
                         ? displayName.trim() : "Custom Font";
-                prefs.edit().putString(PREF_CUSTOM_FONT_NAME, label).apply();
+                prefs.edit()
+                        .putString(PREF_CUSTOM_FONT_NAME, label)
+                        .putString(PREF_FONT_MODE, FONT_MODE_CUSTOM)
+                        .apply();
             }
             cachedCustomFont = verified;
-            fontLoaded = true;
+            loadedFontMode = FONT_MODE_CUSTOM;
             invalidateCache();
             return true;
         } catch (Throwable t) {
@@ -436,25 +570,43 @@ public final class ScribeBoardStudioSettings {
         }
         SharedPreferences prefs = preferences(context);
         if (prefs != null) {
-            prefs.edit().remove(PREF_CUSTOM_FONT_NAME).apply();
+            prefs.edit()
+                    .remove(PREF_CUSTOM_FONT_NAME)
+                    .putString(PREF_FONT_MODE, FONT_MODE_DEFAULT)
+                    .apply();
         }
         invalidateFontCache();
         invalidateCache();
     }
 
-    /** Loads the user's custom keycap font once per process (zero disk I/O while typing). */
+    /** Loads the active keycap font once per process (zero disk I/O while typing). */
     public static Typeface getCustomFont(Context context) {
-        if (fontLoaded) {
+        if (context == null) {
+            return null;
+        }
+        ConfigSnapshot cfg = getConfig(context);
+        String mode = cfg.fontMode;
+        if (mode.equals(loadedFontMode)) {
             return cachedCustomFont;
         }
-        fontLoaded = true;
+        loadedFontMode = mode;
+        cachedCustomFont = null;
         try {
-            File file = getCustomFontFile(context);
-            if (file != null && file.isFile() && file.length() > 12) {
-                cachedCustomFont = Typeface.createFromFile(file);
+            if (FONT_MODE_MINECRAFT.equals(mode)) {
+                if (ensureMinecraftFontExtracted(context)) {
+                    File file = getMinecraftFontFile(context);
+                    if (file != null && file.isFile()) {
+                        cachedCustomFont = Typeface.createFromFile(file);
+                    }
+                }
+            } else if (FONT_MODE_CUSTOM.equals(mode)) {
+                File file = getCustomFontFile(context);
+                if (file != null && file.isFile() && file.length() > 12) {
+                    cachedCustomFont = Typeface.createFromFile(file);
+                }
             }
         } catch (Throwable t) {
-            Log.w(TAG, "Unable to load cached custom font", t);
+            Log.w(TAG, "Unable to load active custom font for mode=" + mode, t);
             cachedCustomFont = null;
         }
         return cachedCustomFont;
@@ -513,7 +665,7 @@ public final class ScribeBoardStudioSettings {
         }
     }
 
-    private static Map<String, KeyStyle> parseOverrides(String rawJson) {
+    static Map<String, KeyStyle> parseOverrides(String rawJson) {
         Map<String, KeyStyle> map = new HashMap<String, KeyStyle>();
         if (rawJson == null) {
             return map;
@@ -529,14 +681,24 @@ public final class ScribeBoardStudioSettings {
                 String key = keys.next();
                 JSONObject obj = root.optJSONObject(key);
                 if (obj == null) continue;
+                boolean fe = obj.optBoolean("fe", true);
                 int f = parseHexOrDefault(obj.optString("f", "#161618"), 0xFF161618);
+                boolean be = obj.optBoolean("be", true);
                 int b = parseHexOrDefault(obj.optString("b", "#2A2A2E"), 0xFF2A2A2E);
+                boolean te = obj.optBoolean("te", true);
                 int t = parseHexOrDefault(obj.optString("t", "#FFFFFF"), 0xFFFFFFFF);
-                map.put(normalizeKeyToken(key), new KeyStyle(f, b, t));
+                map.put(normalizeKeyToken(key), new KeyStyle(fe, f, be, b, te, t));
             }
         } catch (Throwable ignored) {
         }
         return map;
+    }
+
+    private static String sanitizeFontMode(String m) {
+        if (FONT_MODE_MINECRAFT.equals(m) || FONT_MODE_CUSTOM.equals(m)) {
+            return m;
+        }
+        return FONT_MODE_DEFAULT;
     }
 
     private static String sanitizePreset(String p) {

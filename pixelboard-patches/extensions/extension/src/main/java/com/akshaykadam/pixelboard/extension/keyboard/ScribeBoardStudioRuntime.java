@@ -12,6 +12,7 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -25,6 +26,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.text.TextPaint;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -33,17 +35,14 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 
 /**
- * High-efficiency 120Hz rendering, per-key coloring, custom font, and haptic runtime
- * for ScribeBoard.
- *
- * <p>Replaces Gboard's ACTUAL inner keycap background view (rather than stacking on
- * the outer SoftKeyView) so Enter, A/L edge keys, and rounded keycaps never double-layer
- * and always preserve Gboard's native margins and padding.</p>
+ * High-efficiency 120Hz rendering, per-key coloring (with independent Fill/Border/Label
+ * toggles), universal optical font centering, and haptic runtime for ScribeBoard.
  */
 public final class ScribeBoardStudioRuntime {
     private static final String TAG = "ScribeBoardRuntime";
@@ -65,8 +64,19 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<View, View>());
     private static final Map<View, Drawable> originalKeyBackgrounds =
             Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
+    private static final Map<TextView, ColorStateList> originalTextColors =
+            Collections.synchronizedMap(new WeakHashMap<TextView, ColorStateList>());
+    private static final Map<ImageView, ColorStateList> originalImageTints =
+            Collections.synchronizedMap(new WeakHashMap<ImageView, ColorStateList>());
+    private static final Map<TextView, Typeface> originalTypefaces =
+            Collections.synchronizedMap(new WeakHashMap<TextView, Typeface>());
     private static final Map<View, ValueAnimator> activeGlowAnimators =
             Collections.synchronizedMap(new WeakHashMap<View, ValueAnimator>());
+
+    /** Cached optical (dx, dy) alignment per (Typeface, rounded textSize, isLowercase) for zero-GC 120Hz. */
+    private static final Map<Long, float[]> opticalOffsetCache =
+            Collections.synchronizedMap(new HashMap<Long, float[]>());
+    private static volatile Typeface cachedOffsetFont;
 
     private static volatile Vibrator cachedVibrator;
     private static volatile boolean vibratorLookedUp;
@@ -83,7 +93,8 @@ public final class ScribeBoardStudioRuntime {
             Context ctx = view.getContext();
             ScribeBoardStudioSettings.ConfigSnapshot config = ScribeBoardStudioSettings.getConfig(ctx);
             Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
-            if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null) {
+            if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null
+                    && styledKeyDrawables.isEmpty() && originalTypefaces.isEmpty()) {
                 return;
             }
             view.post(() -> applyToKeyboardRoot(view.getRootView()));
@@ -92,7 +103,7 @@ public final class ScribeBoardStudioRuntime {
         }
     }
 
-    /** Applies OLED background, per-key colors, and custom keycap font cleanly. */
+    /** Applies OLED background, per-key colors, and optically-centered custom keycap font. */
     public static void applyToKeyboardRoot(View root) {
         if (root == null || !root.isAttachedToWindow()) {
             return;
@@ -102,7 +113,7 @@ public final class ScribeBoardStudioRuntime {
             ScribeBoardStudioSettings.ConfigSnapshot config = ScribeBoardStudioSettings.getConfig(ctx);
             Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
             if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null) {
-                if (!styledKeyDrawables.isEmpty()) {
+                if (!styledKeyDrawables.isEmpty() || !originalTypefaces.isEmpty()) {
                     walkAndStyle(root, config, null, false);
                 }
                 return;
@@ -116,16 +127,15 @@ public final class ScribeBoardStudioRuntime {
         }
     }
 
-    /** Applies custom font to key preview popups (BasicPopupView) without touching typed text. */
+    /** Applies custom font + optical centering to key preview popups (BasicPopupView). */
     public static void onPopupView(View popup) {
         if (popup == null) {
             return;
         }
         try {
             Typeface customFont = ScribeBoardStudioSettings.getCustomFont(popup.getContext());
-            if (customFont != null) {
-                applyFontRecursively(popup, customFont);
-            }
+            float hintThresholdPx = 14.5f * popup.getResources().getDisplayMetrics().scaledDensity;
+            applyFontAndCenteringRecursively(popup, customFont, hintThresholdPx);
         } catch (Throwable ignored) {
         }
     }
@@ -140,7 +150,6 @@ public final class ScribeBoardStudioRuntime {
         if (key == null || !key.isAttachedToWindow() || key.getVisibility() != View.VISIBLE) {
             return false;
         }
-        // Never style or animate top bar icons, clipboard bar, word suggestions, or emoji suggestions!
         if (isHeaderOrNonTypingKey(key)) {
             return true;
         }
@@ -357,10 +366,6 @@ public final class ScribeBoardStudioRuntime {
         }
     }
 
-    /**
-     * Returns {@code true} if {@code view} is any header, toolbar, suggestion strip,
-     * emoji candidate bar, or clipboard panel container that must stay 100% native Gboard.
-     */
     private static boolean isExcludedContainer(View view) {
         if (view == null) {
             return false;
@@ -406,15 +411,10 @@ public final class ScribeBoardStudioRuntime {
         return false;
     }
 
-    /**
-     * Checks {@code key} and its parent chain to guarantee top-bar icons (Clipboard, GIF,
-     * Menu, Voice) and suggestion/emoji chips are NEVER recolored or animated.
-     */
     public static boolean isHeaderOrNonTypingKey(View key) {
         if (key == null) {
             return true;
         }
-        // Reject emoji-only SoftKeyViews (e.g., emoji suggestions in top strip)
         String label = findPrimaryText(key);
         if (label != null && containsEmoji(label)) {
             return true;
@@ -444,11 +444,6 @@ public final class ScribeBoardStudioRuntime {
         return false;
     }
 
-    /**
-     * Finds the actual child View inside a SoftKeyView that renders Gboard's keycap
-     * background (e.g., Enter's pill container or A/L's inset inner view), avoiding
-     * TextViews and ImageViews. Returns {@code null} if the background lives on SoftKeyView itself.
-     */
     private static View findInnerBackgroundTarget(View key) {
         if (!(key instanceof ViewGroup)) {
             return null;
@@ -462,7 +457,6 @@ public final class ScribeBoardStudioRuntime {
                     || child instanceof ImageView) {
                 continue;
             }
-            // Prefer deeper child if it holds a background drawable
             View deeper = findInnerBackgroundTarget(child);
             if (deeper != null) {
                 return deeper;
@@ -474,7 +468,6 @@ public final class ScribeBoardStudioRuntime {
         return best;
     }
 
-    /** Clears any duplicate stock backgrounds on other non-icon containers inside SoftKeyView. */
     private static void clearDuplicateBackgrounds(View current, View keepTarget) {
         if (current == null || current instanceof TextView || current instanceof ImageView) {
             return;
@@ -492,10 +485,11 @@ public final class ScribeBoardStudioRuntime {
 
     private static void styleSingleKey(View key, ScribeBoardStudioSettings.ConfigSnapshot config,
             Typeface customFont) {
-        if (customFont != null) {
-            applyFontRecursively(key, customFont);
-        }
+        float hintThresholdPx = 14.5f * key.getResources().getDisplayMetrics().scaledDensity;
+        applyFontAndCenteringRecursively(key, customFont, hintThresholdPx);
+
         if (!config.enabled) {
+            restoreOriginalKeyIfStyled(key);
             return;
         }
         String token = resolveKeyToken(key);
@@ -511,107 +505,207 @@ public final class ScribeBoardStudioRuntime {
         Integer prevVer = styledKeyVersions.get(key);
         String prevTok = styledKeyTokens.get(key);
         if (prevVer != null && prevVer.intValue() == config.version
-                && token.equals(prevTok) && existingDrawable != null) {
+                && token.equals(prevTok)
+                && (existingDrawable != null || (!style.fillEnabled && !style.borderEnabled))) {
             return;
         }
 
-        View bgTarget = findInnerBackgroundTarget(key);
-        boolean isInnerChild = (bgTarget != null);
-        if (bgTarget == null) {
-            bgTarget = key;
-        }
-
-        float density = key.getResources().getDisplayMetrics().density;
-        float radiusPx = config.keyRadiusDp * density;
-        // Hairline 0.85dp border for crisp modern look instead of thick chunky outlines
-        float strokePx = config.keyBorderDp == 0 ? 0f
-                : (config.keyBorderDp == 1 ? 0.85f * density : config.keyBorderDp * density);
-
-        // Preserve Gboard's native insets/padding so keys never stretch or collide with symbols
-        int insetL, insetT, insetR, insetB;
-        Drawable currentBg = bgTarget.getBackground();
-        if (currentBg instanceof ScribeKeyDrawable) {
-            ScribeKeyDrawable prev = (ScribeKeyDrawable) currentBg;
-            insetL = prev.insetL;
-            insetT = prev.insetT;
-            insetR = prev.insetR;
-            insetB = prev.insetB;
+        boolean needsCustomBackground = style.fillEnabled || style.borderEnabled;
+        if (!needsCustomBackground) {
+            restoreBackgroundOnly(key);
         } else {
-            Rect pad = new Rect();
-            boolean hasPad = currentBg != null && currentBg.getPadding(pad);
-            if (isInnerChild) {
-                // Inner child view already carries Gboard's exact margins!
-                insetL = Math.max(0, Math.min(pad.left, Math.round(3f * density)));
-                insetT = Math.max(0, Math.min(pad.top, Math.round(3f * density)));
-                insetR = Math.max(0, Math.min(pad.right, Math.round(3f * density)));
-                insetB = Math.max(0, Math.min(pad.bottom, Math.round(3f * density)));
-            } else if (hasPad && (pad.left > 0 || pad.top > 0 || pad.right > 0 || pad.bottom > 0)) {
-                insetL = Math.max(Math.round(2.5f * density), Math.min(pad.left, Math.round(14f * density)));
-                insetT = Math.max(Math.round(3.5f * density), Math.min(pad.top, Math.round(10f * density)));
-                insetR = Math.max(Math.round(2.5f * density), Math.min(pad.right, Math.round(14f * density)));
-                insetB = Math.max(Math.round(3.5f * density), Math.min(pad.bottom, Math.round(10f * density)));
-            } else {
-                insetL = Math.round(3.0f * density);
-                insetT = Math.round(4.5f * density);
-                insetR = Math.round(3.0f * density);
-                insetB = Math.round(4.5f * density);
+            View bgTarget = findInnerBackgroundTarget(key);
+            boolean isInnerChild = (bgTarget != null);
+            if (bgTarget == null) {
+                bgTarget = key;
             }
-        }
 
-        // Remove any secondary stock background layers so Enter/A/L never double-draw!
-        clearDuplicateBackgrounds(key, bgTarget);
+            float density = key.getResources().getDisplayMetrics().density;
+            float radiusPx = config.keyRadiusDp * density;
+            // Per-key borderEnabled strictly controls whether THIS key shows a border!
+            float strokePx;
+            if (!style.borderEnabled) {
+                strokePx = 0f;
+            } else if (config.keyBorderDp <= 1) {
+                strokePx = 0.9f * density;
+            } else {
+                strokePx = config.keyBorderDp * density;
+            }
 
-        ScribeKeyDrawable drawable;
-        if (currentBg instanceof ScribeKeyDrawable) {
-            drawable = (ScribeKeyDrawable) currentBg;
-            drawable.updateStyle(style.fillColor, style.borderColor, radiusPx, strokePx,
-                    insetL, insetT, insetR, insetB);
-        } else {
-            if (!originalKeyBackgrounds.containsKey(key) && currentBg != null) {
+            int insetL, insetT, insetR, insetB;
+            Drawable currentBg = bgTarget.getBackground();
+            if (currentBg instanceof ScribeKeyDrawable) {
+                ScribeKeyDrawable prev = (ScribeKeyDrawable) currentBg;
+                if (!prev.measuredFromStock && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4
+                        && prev.stockFallback != null) {
+                    int[] m = measureVisualInsets(prev.stockFallback, bgTarget, isInnerChild, density);
+                    insetL = m[0];
+                    insetT = m[1];
+                    insetR = m[2];
+                    insetB = m[3];
+                    prev.measuredFromStock = (m[4] == 1);
+                } else {
+                    insetL = prev.insetL;
+                    insetT = prev.insetT;
+                    insetR = prev.insetR;
+                    insetB = prev.insetB;
+                }
+            } else {
+                int[] m = measureVisualInsets(currentBg, bgTarget, isInnerChild, density);
+                insetL = m[0];
+                insetT = m[1];
+                insetR = m[2];
+                insetB = m[3];
+            }
+
+            if (!originalKeyBackgrounds.containsKey(key) && currentBg != null
+                    && !(currentBg instanceof ScribeKeyDrawable)) {
                 originalKeyBackgrounds.put(key, currentBg);
             }
-            drawable = new ScribeKeyDrawable(style.fillColor, style.borderColor, radiusPx, strokePx,
-                    insetL, insetT, insetR, insetB);
-            bgTarget.setBackground(drawable);
+            Drawable stockBg = originalKeyBackgrounds.get(key);
+            clearDuplicateBackgrounds(key, bgTarget);
+
+            ScribeKeyDrawable drawable;
+            if (currentBg instanceof ScribeKeyDrawable) {
+                drawable = (ScribeKeyDrawable) currentBg;
+                drawable.updateStyle(style.fillEnabled, style.fillColor,
+                        style.borderEnabled, style.borderColor,
+                        radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
+            } else {
+                drawable = new ScribeKeyDrawable(style.fillEnabled, style.fillColor,
+                        style.borderEnabled, style.borderColor,
+                        radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
+                drawable.measuredFromStock = (bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4);
+                bgTarget.setBackground(drawable);
+            }
+            styledKeyTargets.put(key, bgTarget);
+            styledKeyDrawables.put(key, drawable);
         }
 
-        int secondaryHintColor = (style.textColor & 0x00FFFFFF) | 0x8C000000; // 55% subtle hint alpha
-        float hintThresholdPx = 14.5f * key.getResources().getDisplayMetrics().scaledDensity;
-        applyForegroundColors(key, style.textColor, secondaryHintColor, hintThresholdPx, customFont);
+        if (style.textEnabled) {
+            int secondaryHintColor = (style.textColor & 0x00FFFFFF) | 0x8C000000;
+            applyForegroundColors(key, style.textColor, secondaryHintColor, hintThresholdPx);
+        } else {
+            restoreForegroundColors(key);
+        }
 
-        styledKeyTargets.put(key, bgTarget);
-        styledKeyDrawables.put(key, drawable);
         styledKeyVersions.put(key, Integer.valueOf(config.version));
         styledKeyTokens.put(key, token);
     }
 
-    private static void restoreOriginalKeyIfStyled(View key) {
+    /**
+     * Measures the exact rendered visual bounds of Gboard's stock keycap drawable (ignoring
+     * internal text padding like top-right hint offsets) so custom-colored keys like 'N'
+     * match neighboring stock keys ('B', 'M') pixel-for-pixel.
+     *
+     * @return {@code int[]{insetL, insetT, insetR, insetB, measuredFlag}}
+     */
+    private static int[] measureVisualInsets(Drawable drawable, View target,
+            boolean isInnerChild, float density) {
+        int fallbackH = isInnerChild ? 0 : Math.round(2.5f * density);
+        int fallbackV = isInnerChild ? 0 : Math.round(3.5f * density);
+        if (drawable == null || drawable instanceof ScribeKeyDrawable) {
+            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+        }
+        if (drawable instanceof ColorDrawable) {
+            return new int[] {0, 0, 0, 0, 1};
+        }
+        int viewW = target.getWidth();
+        int viewH = target.getHeight();
+        if (viewW <= 4 || viewH <= 4) {
+            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+        }
+        int sampleW = Math.min(viewW, 160);
+        int sampleH = Math.min(viewH, 160);
+        Rect prevBounds = new Rect(drawable.getBounds());
+        Bitmap bitmap = null;
+        try {
+            bitmap = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, sampleW, sampleH);
+            drawable.draw(canvas);
+
+            int[] pixels = new int[sampleW * sampleH];
+            bitmap.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH);
+
+            int minX = sampleW;
+            int maxX = -1;
+            int minY = sampleH;
+            int maxY = -1;
+            for (int y = 0; y < sampleH; y++) {
+                int rowOff = y * sampleW;
+                for (int x = 0; x < sampleW; x++) {
+                    if ((pixels[rowOff + x] >>> 24) >= 40) {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+            if (maxX <= minX || maxY <= minY) {
+                return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 1};
+            }
+            float scaleX = (float) viewW / (float) sampleW;
+            float scaleY = (float) viewH / (float) sampleH;
+            int insetL = Math.max(0, Math.round(minX * scaleX));
+            int insetT = Math.max(0, Math.round(minY * scaleY));
+            int insetR = Math.max(0, Math.round((sampleW - 1 - maxX) * scaleX));
+            int insetB = Math.max(0, Math.round((sampleH - 1 - maxY) * scaleY));
+
+            if ((viewW - insetL - insetR) < viewW * 0.55f
+                    || (viewH - insetT - insetB) < viewH * 0.55f) {
+                return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 1};
+            }
+            return new int[] {insetL, insetT, insetR, insetB, 1};
+        } catch (Throwable ignored) {
+            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+        } finally {
+            try {
+                drawable.setBounds(prevBounds);
+            } catch (Throwable ignored) {
+            }
+            if (bitmap != null) {
+                bitmap.recycle();
+            }
+        }
+    }
+
+    private static void restoreBackgroundOnly(View key) {
         ScribeKeyDrawable prev = styledKeyDrawables.remove(key);
         View target = styledKeyTargets.remove(key);
         Drawable orig = originalKeyBackgrounds.remove(key);
-        styledKeyVersions.remove(key);
-        styledKeyTokens.remove(key);
         if (prev != null && target != null && orig != null
                 && target.getBackground() instanceof ScribeKeyDrawable) {
             target.setBackground(orig);
         }
     }
 
+    private static void restoreOriginalKeyIfStyled(View key) {
+        restoreBackgroundOnly(key);
+        restoreForegroundColors(key);
+        styledKeyVersions.remove(key);
+        styledKeyTokens.remove(key);
+    }
+
     private static void applyForegroundColors(View view, int primaryColor, int hintColor,
-            float hintThresholdPx, Typeface customFont) {
+            float hintThresholdPx) {
         if (view instanceof TextView) {
             TextView tv = (TextView) view;
+            if (!originalTextColors.containsKey(tv) && tv.getTextColors() != null) {
+                originalTextColors.put(tv, tv.getTextColors());
+            }
             int targetColor = tv.getTextSize() < hintThresholdPx ? hintColor : primaryColor;
             if (tv.getCurrentTextColor() != targetColor) {
                 tv.setTextColor(targetColor);
-            }
-            if (customFont != null && tv.getTypeface() != customFont) {
-                tv.setTypeface(customFont);
             }
             return;
         }
         if (view instanceof ImageView) {
             ImageView iv = (ImageView) view;
+            if (!originalImageTints.containsKey(iv)) {
+                originalImageTints.put(iv, iv.getImageTintList());
+            }
             ColorStateList csl = ColorStateList.valueOf(primaryColor);
             if (!csl.equals(iv.getImageTintList())) {
                 iv.setImageTintList(csl);
@@ -621,37 +715,155 @@ public final class ScribeBoardStudioRuntime {
         if (view instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) view;
             for (int i = 0; i < g.getChildCount(); i++) {
-                applyForegroundColors(g.getChildAt(i), primaryColor, hintColor, hintThresholdPx, customFont);
+                applyForegroundColors(g.getChildAt(i), primaryColor, hintColor, hintThresholdPx);
             }
         }
     }
 
-    private static void applyFontRecursively(View view, Typeface customFont) {
+    private static void restoreForegroundColors(View view) {
         if (view instanceof TextView) {
             TextView tv = (TextView) view;
-            if (tv.getTypeface() != customFont) {
-                tv.setTypeface(customFont);
+            ColorStateList orig = originalTextColors.remove(tv);
+            if (orig != null) {
+                tv.setTextColor(orig);
+            }
+            return;
+        }
+        if (view instanceof ImageView) {
+            ImageView iv = (ImageView) view;
+            if (originalImageTints.containsKey(iv)) {
+                ColorStateList orig = originalImageTints.remove(iv);
+                iv.setImageTintList(orig);
             }
             return;
         }
         if (view instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) view;
             for (int i = 0; i < g.getChildCount(); i++) {
-                applyFontRecursively(g.getChildAt(i), customFont);
+                restoreForegroundColors(g.getChildAt(i));
             }
         }
     }
 
-    private static boolean isToolbarHolder(View view) {
-        int id = view.getId();
-        if (id == View.NO_ID || (id >>> 24) == 0x01) {
-            return false;
+    /**
+     * Applies custom font and universal optical centering so keycap labels stay
+     * dead-center regardless of the font's ascender/descender/lineGap metrics.
+     */
+    private static void applyFontAndCenteringRecursively(View view, Typeface customFont,
+            float hintThresholdPx) {
+        if (view instanceof TextView) {
+            TextView tv = (TextView) view;
+            boolean isPrimary = tv.getTextSize() >= hintThresholdPx;
+            if (customFont != null) {
+                if (!originalTypefaces.containsKey(tv)) {
+                    originalTypefaces.put(tv, tv.getTypeface());
+                }
+                if (tv.getTypeface() != customFont) {
+                    tv.setTypeface(customFont);
+                }
+                if (isPrimary) {
+                    if (tv.getIncludeFontPadding()) {
+                        tv.setIncludeFontPadding(false);
+                    }
+                    float[] shift = computeOpticalOffset(tv, customFont);
+                    if (Math.abs(tv.getTranslationX() - shift[0]) > 0.25f) {
+                        tv.setTranslationX(shift[0]);
+                    }
+                    if (Math.abs(tv.getTranslationY() - shift[1]) > 0.25f) {
+                        tv.setTranslationY(shift[1]);
+                    }
+                }
+            } else {
+                // Restoring default Gboard font cleanly resets typeface and translation
+                if (originalTypefaces.containsKey(tv)) {
+                    Typeface orig = originalTypefaces.remove(tv);
+                    tv.setTypeface(orig);
+                    if (isPrimary) {
+                        if (!tv.getIncludeFontPadding()) {
+                            tv.setIncludeFontPadding(true);
+                        }
+                        if (tv.getTranslationX() != 0f) tv.setTranslationX(0f);
+                        if (tv.getTranslationY() != 0f) tv.setTranslationY(0f);
+                    }
+                }
+            }
+            return;
         }
-        try {
-            return TOOLBAR_HOLDER_ID.equals(view.getResources().getResourceEntryName(id));
-        } catch (Resources.NotFoundException ignored) {
-            return false;
+        if (view instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) view;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                applyFontAndCenteringRecursively(g.getChildAt(i), customFont, hintThresholdPx);
+            }
         }
+    }
+
+    /**
+     * Computes the exact optical (dx, dy) translation needed to visually center a custom font's
+     * rendered glyphs inside a TextView with {@code includeFontPadding = false}.
+     * Cached per (Typeface, textSize, lowercaseFlag) for zero allocation at 120Hz.
+     */
+    static float[] computeOpticalOffset(TextView tv, Typeface font) {
+        if (tv == null || font == null) {
+            return new float[] {0f, 0f};
+        }
+        if (cachedOffsetFont != font) {
+            opticalOffsetCache.clear();
+            cachedOffsetFont = font;
+        }
+        float textSize = tv.getTextSize();
+        CharSequence cs = tv.getText();
+        boolean isSingleLower = (cs != null && cs.length() == 1 && Character.isLowerCase(cs.charAt(0)));
+        int sizeBucket = Math.round(textSize * 2f);
+        long cacheKey = (((long) sizeBucket) << 1) | (isSingleLower ? 1L : 0L);
+
+        float[] cached = opticalOffsetCache.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        TextPaint paint = tv.getPaint();
+        Paint.FontMetrics fm = paint.getFontMetrics();
+        float lineBoxMidY = (fm.ascent + fm.descent) * 0.5f;
+
+        Rect capBounds = new Rect();
+        paint.getTextBounds("H0", 0, 2, capBounds);
+        float capMidY = (capBounds.top + capBounds.bottom) * 0.5f;
+
+        float refMidY;
+        if (isSingleLower) {
+            Rect lowerBounds = new Rect();
+            paint.getTextBounds("nx", 0, 2, lowerBounds);
+            float lowerMidY = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
+            // Blend lowercase body with cap height so all letters share one clean baseline
+            // while keeping ascenders (t,h,d) and descenders (q,y,p,g) balanced inside the keycap.
+            refMidY = (lowerMidY * 0.65f) + (capMidY * 0.35f);
+        } else {
+            refMidY = capMidY;
+        }
+
+        float shiftY = lineBoxMidY - refMidY;
+        float maxShiftY = textSize * 0.25f;
+        shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
+
+        // Horizontal optical check (fixes asymmetric/italic custom fonts; stays 0 for balanced fonts)
+        Rect hBounds = new Rect();
+        paint.getTextBounds("H", 0, 1, hBounds);
+        float hAdv = paint.measureText("H");
+        float shiftX = 0f;
+        if (hAdv > 1f && hBounds.width() > 0) {
+            float visualMidX = (hBounds.left + hBounds.right) * 0.5f;
+            shiftX = (hAdv * 0.5f) - visualMidX;
+            float maxShiftX = textSize * 0.12f;
+            if (Math.abs(shiftX) < 0.75f) {
+                shiftX = 0f;
+            } else {
+                shiftX = Math.max(-maxShiftX, Math.min(maxShiftX, shiftX));
+            }
+        }
+
+        float[] result = new float[] {shiftX, shiftY};
+        opticalOffsetCache.put(cacheKey, result);
+        return result;
     }
 
     /** Identifies a Gboard SoftKeyView into a clean token like "7", "n", "space", "enter", "shift". */
@@ -748,8 +960,8 @@ public final class ScribeBoardStudioRuntime {
     }
 
     /**
-     * Zero-allocation custom keycap drawable implementing {@link KeyboardThemeColors.ModOwnedDrawable}
-     * so Gboard's color sampler ignores it and 120Hz redraws stay allocation-free.
+     * Zero-allocation custom keycap drawable supporting independent Fill ON/OFF
+     * (preserving stock Gboard keycap background when Fill is OFF) and Border ON/OFF.
      */
     static final class ScribeKeyDrawable extends Drawable implements KeyboardThemeColors.ModOwnedDrawable {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -757,7 +969,9 @@ public final class ScribeBoardStudioRuntime {
         private final Paint pulsePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF drawRect = new RectF();
 
+        private boolean fillEnabled;
         private int baseFill;
+        private boolean borderEnabled;
         private int baseBorder;
         private float radiusPx;
         private float strokePx;
@@ -765,31 +979,39 @@ public final class ScribeBoardStudioRuntime {
         int insetT;
         int insetR;
         int insetB;
+        Drawable stockFallback;
+        boolean measuredFromStock;
 
         private int pulseColor;
         private float pulseStrength;
         private boolean prismWash;
 
-        ScribeKeyDrawable(int fill, int border, float radiusPx, float strokePx,
-                int insetL, int insetT, int insetR, int insetB) {
+        ScribeKeyDrawable(boolean fillEnabled, int fill, boolean borderEnabled, int border,
+                float radiusPx, float strokePx, int insetL, int insetT, int insetR, int insetB,
+                Drawable stockFallback) {
             fillPaint.setStyle(Paint.Style.FILL);
             borderPaint.setStyle(Paint.Style.STROKE);
-            updateStyle(fill, border, radiusPx, strokePx, insetL, insetT, insetR, insetB);
+            updateStyle(fillEnabled, fill, borderEnabled, border, radiusPx, strokePx,
+                    insetL, insetT, insetR, insetB, stockFallback);
         }
 
-        void updateStyle(int fill, int border, float radiusPx, float strokePx,
-                int insetL, int insetT, int insetR, int insetB) {
+        void updateStyle(boolean fillEnabled, int fill, boolean borderEnabled, int border,
+                float radiusPx, float strokePx, int insetL, int insetT, int insetR, int insetB,
+                Drawable stockFallback) {
+            this.fillEnabled = fillEnabled;
             this.baseFill = fill;
+            this.borderEnabled = borderEnabled;
             this.baseBorder = border;
             this.radiusPx = radiusPx;
-            this.strokePx = strokePx;
+            this.strokePx = borderEnabled ? strokePx : 0f;
             this.insetL = insetL;
             this.insetT = insetT;
             this.insetR = insetR;
             this.insetB = insetB;
+            this.stockFallback = (stockFallback instanceof ScribeKeyDrawable) ? null : stockFallback;
             fillPaint.setColor(fill);
             borderPaint.setColor(border);
-            borderPaint.setStrokeWidth(strokePx);
+            borderPaint.setStrokeWidth(this.strokePx);
             updateDrawRect(getBounds());
             invalidateSelf();
         }
@@ -825,6 +1047,9 @@ public final class ScribeBoardStudioRuntime {
             if (bounds == null || bounds.isEmpty()) {
                 return;
             }
+            if (stockFallback != null) {
+                stockFallback.setBounds(bounds);
+            }
             float halfStroke = strokePx * 0.5f;
             float left = bounds.left + insetL + halfStroke;
             float top = bounds.top + insetT + halfStroke;
@@ -842,7 +1067,11 @@ public final class ScribeBoardStudioRuntime {
             if (drawRect.isEmpty()) {
                 return;
             }
-            canvas.drawRoundRect(drawRect, radiusPx, radiusPx, fillPaint);
+            if (fillEnabled) {
+                canvas.drawRoundRect(drawRect, radiusPx, radiusPx, fillPaint);
+            } else if (stockFallback != null) {
+                stockFallback.draw(canvas);
+            }
 
             if (pulseStrength > 0.01f) {
                 if (prismWash) {
@@ -864,7 +1093,7 @@ public final class ScribeBoardStudioRuntime {
                 }
             }
 
-            if (strokePx > 0.1f) {
+            if (borderEnabled && strokePx > 0.1f) {
                 canvas.drawRoundRect(drawRect, radiusPx, radiusPx, borderPaint);
             }
         }
@@ -873,6 +1102,9 @@ public final class ScribeBoardStudioRuntime {
         public void setAlpha(int alpha) {
             fillPaint.setAlpha(alpha);
             borderPaint.setAlpha(alpha);
+            if (stockFallback != null) {
+                stockFallback.setAlpha(alpha);
+            }
             invalidateSelf();
         }
 
@@ -880,6 +1112,9 @@ public final class ScribeBoardStudioRuntime {
         public void setColorFilter(ColorFilter colorFilter) {
             fillPaint.setColorFilter(colorFilter);
             borderPaint.setColorFilter(colorFilter);
+            if (stockFallback != null) {
+                stockFallback.setColorFilter(colorFilter);
+            }
             invalidateSelf();
         }
 

@@ -10,16 +10,28 @@ package com.akshaykadam.pixelboard.extension.keyboard;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ComposeShader;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -32,8 +44,9 @@ import java.util.Locale;
 
 /**
  * Interactive settings screen for ScribeBoard Studio:
- * Per-Key Color Painter, OLED Presets, 120Hz Tap Animations, Tactile Haptics,
- * and Custom Keycap Font (.ttf/.otf) importer.
+ * Per-Key Color Painter with interactive 2D Color Pad + Hue Bar + independent
+ * Fill/Border/Label ON/OFF toggles, Built-in Minecraft Font + Custom .ttf/.otf
+ * Font Importer, 120Hz Tap Animations, and Tactile Haptics.
  */
 public final class ScribeBoardStudioFeature implements GboardPatchesSettingsContract.Feature {
 
@@ -67,7 +80,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
     @Override
     public String getEntrySummary() {
-        return "Per-key colors, OLED themes, 120Hz animations, haptics & custom fonts";
+        return "Per-key colors, color pad, Minecraft & custom fonts, animations & haptics";
     }
 
     @Override
@@ -84,7 +97,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
         List<GboardPatchesSettingsContract.Section> sections =
                 new ArrayList<GboardPatchesSettingsContract.Section>();
 
-        // 1. Theme & Per-Key Color Studio
+        // 1. Per-Key Color Studio
         List<GboardPatchesSettingsContract.Row> themeRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
         themeRows.add(new GboardPatchesSettingsContract.ToggleRow(
@@ -137,7 +150,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         themeRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Per-Key Color Painter",
-                "Tap any individual key (7, N, Space, Enter...) to customize fill, border & text ("
+                "Tap any key (7, N, Space, Enter...) to pick Fill, Border & Label colors with toggles ("
                         + cfg.overrides.size() + " custom)",
                 cfg.enabled,
                 () -> openKeyboardPainterDialog(host)));
@@ -150,14 +163,14 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         themeRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "Key Corner Roundness",
-                "Shape of each keycap",
+                "Shape of custom-styled keycaps",
                 cfg.keyRadiusDp + " dp",
                 cfg.enabled,
                 () -> GboardPatchesSettingsContract.showChoiceDialog(
                         host,
                         "Key Corner Roundness",
-                        new String[] {"Sharp (2 dp)", "Subtle (6 dp)", "Rounded (10 dp)", "Pill (16 dp)"},
-                        new String[] {"2", "6", "10", "16"},
+                        new String[] {"Sharp (2 dp)", "Subtle (6 dp)", "Rounded (8 dp)", "Pill (16 dp)"},
+                        new String[] {"2", "6", "8", "16"},
                         String.valueOf(cfg.keyRadiusDp),
                         null,
                         null,
@@ -170,16 +183,16 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                         })));
 
         themeRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "Key Border Outline",
-                "Crisp keycap border thickness",
-                cfg.keyBorderDp == 0 ? "None" : (cfg.keyBorderDp + " dp"),
+                "Key Border Thickness",
+                "Outline thickness for keys that have Key Border turned ON",
+                cfg.keyBorderDp == 0 ? "Thin (0.9 dp)" : (cfg.keyBorderDp + " dp"),
                 cfg.enabled,
                 () -> GboardPatchesSettingsContract.showChoiceDialog(
                         host,
-                        "Key Border Outline",
-                        new String[] {"None (0 dp)", "Crisp (1 dp)", "Bold (2 dp)"},
-                        new String[] {"0", "1", "2"},
-                        String.valueOf(cfg.keyBorderDp),
+                        "Key Border Thickness",
+                        new String[] {"Crisp (1 dp)", "Bold (2 dp)", "Thick (3 dp)"},
+                        new String[] {"1", "2", "3"},
+                        String.valueOf(Math.max(1, cfg.keyBorderDp)),
                         null,
                         null,
                         val -> {
@@ -192,28 +205,76 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         sections.add(new GboardPatchesSettingsContract.Section("Per-Key Color Studio", themeRows));
 
-        // 2. 120Hz Animations & Tactile Haptics
+        // 2. Custom Keycap Font (Built-in Minecraft + User File Import)
+        List<GboardPatchesSettingsContract.Row> fontRows =
+                new ArrayList<GboardPatchesSettingsContract.Row>();
+
+        String currentFontLabel = fontModeLabel(cfg);
+        fontRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Keyboard Font Style",
+                "Applies optically-centered font to keycaps & popups (typing stays normal)",
+                currentFontLabel,
+                true,
+                () -> showFontModeDialog(host, ctx, cfg)));
+
+        String importedLabel = ctx != null ? ScribeBoardStudioSettings.getImportedFontLabel(ctx) : "";
+        String importSummary = importedLabel.isEmpty()
+                ? "Pick any .ttf or .otf font file from your phone storage"
+                : "Imported file: " + importedLabel + " (tap to replace)";
+        fontRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Import Custom Font (.ttf / .otf)",
+                importSummary,
+                true,
+                () -> GboardPatchesSettingsContract.openBinaryDocument(
+                        host,
+                        new String[] {"*/*"},
+                        doc -> {
+                            if (doc == null || ctx == null) return;
+                            boolean ok = ScribeBoardStudioSettings.installCustomFont(
+                                    ctx, doc.getDisplayName(), doc.getData());
+                            GboardPatchesSettingsContract.showMessage(
+                                    host,
+                                    ok ? ("Applied custom font: " + doc.getDisplayName())
+                                       : "Invalid font file. Please select a valid .ttf or .otf file.");
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        if (!ScribeBoardStudioSettings.FONT_MODE_DEFAULT.equals(cfg.fontMode)) {
+            fontRows.add(new GboardPatchesSettingsContract.CommandRow(
+                    "Reset to Default Font",
+                    "Restore standard Gboard typography",
+                    true,
+                    () -> {
+                        ScribeBoardStudioSettings.setFontMode(ctx, ScribeBoardStudioSettings.FONT_MODE_DEFAULT);
+                        GboardPatchesSettingsContract.showMessage(host, "Restored default Gboard font.");
+                        GboardPatchesSettingsContract.refresh(host);
+                    }));
+        }
+
+        sections.add(new GboardPatchesSettingsContract.Section("Custom Keycap Font", fontRows));
+
+        // 3. 120Hz Motion & Tactile Haptics
         List<GboardPatchesSettingsContract.Row> motionRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
         motionRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "120Hz Keypress Animation",
-                "Zero-allocation GPU-smooth tap effects tuned for low battery drain",
+                "Zero-allocation GPU-smooth tap effects on typing keys",
                 animLabel(cfg.animStyle),
                 cfg.enabled,
                 () -> GboardPatchesSettingsContract.showChoiceDialog(
                         host,
                         "120Hz Keypress Animation",
                         new String[] {
+                                "Off (Stock Gboard / Max Battery)",
                                 "Chroma Glow (Neon Edge Pulse)",
                                 "Elastic Bounce (120Hz Spring)",
-                                "Prism Wash (Dynamic Color Sweep)",
-                                "Off (Maximum Battery)"
+                                "Prism Wash (Dynamic Color Sweep)"
                         },
                         new String[] {
+                                ScribeBoardStudioSettings.ANIM_OFF,
                                 ScribeBoardStudioSettings.ANIM_CHROMA_GLOW,
                                 ScribeBoardStudioSettings.ANIM_ELASTIC_BOUNCE,
-                                ScribeBoardStudioSettings.ANIM_PRISM_WASH,
-                                ScribeBoardStudioSettings.ANIM_OFF
+                                ScribeBoardStudioSettings.ANIM_PRISM_WASH
                         },
                         cfg.animStyle,
                         null,
@@ -225,7 +286,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         motionRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "Keypress Haptic Feel",
-                "Tactile vibration feedback on every keypress (sounds stay off by default)",
+                "Tactile vibration feedback on every keypress",
                 hapticLabel(cfg.hapticStrength),
                 true,
                 () -> GboardPatchesSettingsContract.showChoiceDialog(
@@ -255,44 +316,6 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         sections.add(new GboardPatchesSettingsContract.Section("120Hz Motion & Haptics", motionRows));
 
-        // 3. Custom Keycap Font (.ttf / .otf)
-        List<GboardPatchesSettingsContract.Row> fontRows =
-                new ArrayList<GboardPatchesSettingsContract.Row>();
-        String fontStatus = cfg.customFontName.isEmpty()
-                ? "Default keyboard font (tap to import .ttf or .otf)"
-                : "Active: " + cfg.customFontName + " (keycaps & popups only; typing stays standard)";
-        fontRows.add(new GboardPatchesSettingsContract.CommandRow(
-                "Import Custom Font (.ttf / .otf)",
-                fontStatus,
-                true,
-                () -> GboardPatchesSettingsContract.openBinaryDocument(
-                        host,
-                        new String[] {"*/*"},
-                        doc -> {
-                            if (doc == null || ctx == null) return;
-                            boolean ok = ScribeBoardStudioSettings.installCustomFont(
-                                    ctx, doc.getDisplayName(), doc.getData());
-                            GboardPatchesSettingsContract.showMessage(
-                                    host,
-                                    ok ? ("Applied custom font: " + doc.getDisplayName())
-                                       : "Invalid font file. Please select a valid .ttf or .otf file.");
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
-
-        if (!cfg.customFontName.isEmpty()) {
-            fontRows.add(new GboardPatchesSettingsContract.CommandRow(
-                    "Reset to Default Font",
-                    "Remove custom keycap font and restore default typography",
-                    true,
-                    () -> {
-                        ScribeBoardStudioSettings.clearCustomFont(ctx);
-                        GboardPatchesSettingsContract.showMessage(host, "Restored default font.");
-                        GboardPatchesSettingsContract.refresh(host);
-                    }));
-        }
-
-        sections.add(new GboardPatchesSettingsContract.Section("Custom Keycap Font", fontRows));
-
         // 4. Reset Controls
         List<GboardPatchesSettingsContract.Row> resetRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
@@ -311,9 +334,53 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 "ScribeBoard Studio",
                 "ScribeBoard",
                 "ScribeBoard Studio",
-                "Customize individual keys, OLED colors, 120Hz tap animations, haptics, and keycap fonts.",
+                "Per-key color pad with Fill/Border/Label toggles, built-in Minecraft & custom fonts, 120Hz animations, and haptics.",
                 Collections.emptyList(),
                 sections);
+    }
+
+    private void showFontModeDialog(GboardPatchesSettingsContract.FeatureHost host,
+            Context ctx, ScribeBoardStudioSettings.ConfigSnapshot cfg) {
+        boolean hasImported = ctx != null && ScribeBoardStudioSettings.hasImportedCustomFont(ctx);
+        String importedName = ctx != null ? ScribeBoardStudioSettings.getImportedFontLabel(ctx) : "";
+        String[] labels;
+        String[] values;
+        if (hasImported) {
+            labels = new String[] {
+                    "Default (Gboard)",
+                    "Minecraft (Built-in)",
+                    "Imported: " + (importedName.isEmpty() ? "Custom Font" : importedName)
+            };
+            values = new String[] {
+                    ScribeBoardStudioSettings.FONT_MODE_DEFAULT,
+                    ScribeBoardStudioSettings.FONT_MODE_MINECRAFT,
+                    ScribeBoardStudioSettings.FONT_MODE_CUSTOM
+            };
+        } else {
+            labels = new String[] {
+                    "Default (Gboard)",
+                    "Minecraft (Built-in)"
+            };
+            values = new String[] {
+                    ScribeBoardStudioSettings.FONT_MODE_DEFAULT,
+                    ScribeBoardStudioSettings.FONT_MODE_MINECRAFT
+            };
+        }
+        GboardPatchesSettingsContract.showChoiceDialog(
+                host,
+                "Keyboard Font Style",
+                labels,
+                values,
+                cfg.fontMode,
+                null,
+                null,
+                selected -> {
+                    boolean ok = ScribeBoardStudioSettings.setFontMode(ctx, selected);
+                    if (!ok && ScribeBoardStudioSettings.FONT_MODE_MINECRAFT.equals(selected)) {
+                        GboardPatchesSettingsContract.showMessage(host, "Failed to load built-in Minecraft font.");
+                    }
+                    GboardPatchesSettingsContract.refresh(host);
+                });
     }
 
     private void openGroupPainterChooser(GboardPatchesSettingsContract.FeatureHost host) {
@@ -352,7 +419,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             container.setPadding(pad, pad, pad, pad);
 
             TextView hint = new TextView(ctx);
-            hint.setText("Tap any key below to change its Fill, Border & Text color:");
+            hint.setText("Tap any key below to customize Fill, Border & Label independently:");
             hint.setTextColor(0xFFCCCCCC);
             hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             hint.setPadding(dp(ctx, 4), 0, dp(ctx, 4), dp(ctx, 10));
@@ -373,14 +440,18 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     String cat = ScribeBoardStudioRuntime.categorizeKey(token, null);
                     ScribeBoardStudioSettings.KeyStyle style =
                             ScribeBoardStudioSettings.resolveKeyStyle(cfg, token, cat);
-                    int fill = style != null ? style.fillColor : 0xFF141414;
-                    int border = style != null ? style.borderColor : 0xFF424242;
-                    int text = style != null ? style.textColor : Color.WHITE;
+                    boolean fillOn = style != null && style.fillEnabled;
+                    boolean borderOn = style == null || style.borderEnabled;
+                    boolean textOn = style != null && style.textEnabled;
+                    int fill = fillOn ? style.fillColor : 0xFF1A1A1E;
+                    int border = (style != null && borderOn) ? style.borderColor : 0xFF424242;
+                    int text = textOn ? style.textColor : Color.WHITE;
 
                     TextView btn = new TextView(ctx);
                     btn.setText(prettyKeyLabel(token));
                     btn.setTextColor(text);
                     btn.setGravity(Gravity.CENTER);
+                    btn.setIncludeFontPadding(false);
                     btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, token.length() > 2 ? 10f : 13f);
                     if (customFont != null) {
                         btn.setTypeface(customFont);
@@ -389,7 +460,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     GradientDrawable gd = new GradientDrawable();
                     gd.setColor(fill);
                     gd.setCornerRadius(dp(ctx, Math.min(cfg.keyRadiusDp, 12)));
-                    gd.setStroke(dp(ctx, Math.max(1, cfg.keyBorderDp)), border);
+                    gd.setStroke(borderOn ? dp(ctx, Math.max(1, cfg.keyBorderDp)) : 0, border);
                     btn.setBackground(gd);
 
                     float weight = "space".equals(token) ? 3.5f
@@ -434,58 +505,281 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             ScribeBoardStudioSettings.ConfigSnapshot cfg = ScribeBoardStudioSettings.getConfig(ctx);
             ScribeBoardStudioSettings.KeyStyle current =
                     ScribeBoardStudioSettings.resolveKeyStyle(cfg, token, category);
+            Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
 
-            final int[] fillColor = new int[] {current != null ? current.fillColor : 0xFF141414};
-            final int[] borderColor = new int[] {current != null ? current.borderColor : 0xFFFFFFFF};
-            final int[] textColor = new int[] {current != null ? current.textColor : 0xFFFFFFFF};
+            // State arrays indexed by tab: 0 = Fill, 1 = Border, 2 = Label
+            final boolean[] enabledState = new boolean[] {
+                    current == null || current.fillEnabled,
+                    current == null || current.borderEnabled,
+                    current == null || current.textEnabled
+            };
+            final int[] colorState = new int[] {
+                    current != null ? current.fillColor : 0xFFC62828,
+                    current != null ? current.borderColor : 0xFFFFFFFF,
+                    current != null ? current.textColor : 0xFFFFFFFF
+            };
+            final int[] activeTab = new int[] {0};
+            final boolean[] updatingHexProgrammatically = new boolean[] {false};
 
             ScrollView scroll = new ScrollView(ctx);
             LinearLayout root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
+            root.setFocusableInTouchMode(true);
+            root.requestFocus(); // Prevents soft keyboard from auto-popping over the color pad
             int pad = dp(ctx, 14);
-            root.setPadding(pad, pad, pad, pad);
+            root.setPadding(pad, dp(ctx, 10), pad, pad);
             scroll.addView(root);
 
+            // 1. Live Key Preview
             TextView preview = new TextView(ctx);
             preview.setText(prettyKeyLabel(token));
             preview.setGravity(Gravity.CENTER);
-            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+            preview.setIncludeFontPadding(false);
+            preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+            if (customFont != null) {
+                preview.setTypeface(customFont);
+            }
             LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
-                    dp(ctx, 140), dp(ctx, 54));
+                    dp(ctx, 148), dp(ctx, 56));
             prevLp.gravity = Gravity.CENTER_HORIZONTAL;
-            prevLp.bottomMargin = dp(ctx, 14);
+            prevLp.bottomMargin = dp(ctx, 12);
             preview.setLayoutParams(prevLp);
             root.addView(preview);
 
-            final EditText fillHex = new EditText(ctx);
-            final EditText borderHex = new EditText(ctx);
-            final EditText textHex = new EditText(ctx);
-
-            Runnable updatePreview = () -> {
-                GradientDrawable gd = new GradientDrawable();
-                gd.setColor(fillColor[0]);
-                gd.setCornerRadius(dp(ctx, cfg.keyRadiusDp));
-                gd.setStroke(dp(ctx, Math.max(1, cfg.keyBorderDp)), borderColor[0]);
-                preview.setBackground(gd);
-                preview.setTextColor(textColor[0]);
-                fillHex.setText(ScribeBoardStudioSettings.formatHex(fillColor[0]));
-                borderHex.setText(ScribeBoardStudioSettings.formatHex(borderColor[0]));
-                textHex.setText(ScribeBoardStudioSettings.formatHex(textColor[0]));
+            // 2. Three clean tab buttons: [ Fill ] [ Border ] [ Label ]
+            final String[] tabNames = new String[] {"Fill", "Border", "Label"};
+            final String[] toggleTitles = new String[] {
+                    "Enable Custom Fill Color",
+                    "Enable Key Border",
+                    "Enable Custom Label Color"
             };
+            final TextView[] tabViews = new TextView[3];
+            LinearLayout tabRow = new LinearLayout(ctx);
+            tabRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams tabRowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tabRowLp.bottomMargin = dp(ctx, 10);
+            tabRow.setLayoutParams(tabRowLp);
 
-            addColorPickerSection(ctx, root, "Key Fill Color", fillColor, fillHex, updatePreview);
-            addColorPickerSection(ctx, root, "Key Border Color", borderColor, borderHex, updatePreview);
-            addColorPickerSection(ctx, root, "Key Label / Icon Color", textColor, textHex, updatePreview);
-            updatePreview.run();
+            for (int i = 0; i < 3; i++) {
+                TextView tv = new TextView(ctx);
+                tv.setGravity(Gravity.CENTER);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                tv.setTypeface(Typeface.DEFAULT_BOLD);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, dp(ctx, 38), 1f);
+                if (i > 0) tlp.leftMargin = dp(ctx, 6);
+                tv.setLayoutParams(tlp);
+                tabViews[i] = tv;
+                tabRow.addView(tv);
+            }
+            root.addView(tabRow);
+
+            // 3. Independent ON/OFF toggle for the active tab (Fill / Border / Label)
+            LinearLayout toggleRow = new LinearLayout(ctx);
+            toggleRow.setOrientation(LinearLayout.HORIZONTAL);
+            toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            trLp.bottomMargin = dp(ctx, 10);
+            toggleRow.setLayoutParams(trLp);
+
+            TextView toggleLabel = new TextView(ctx);
+            toggleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            toggleLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            toggleLabel.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            toggleRow.addView(toggleLabel);
+
+            Switch propertySwitch = new Switch(ctx);
+            propertySwitch.setShowText(false);
+            toggleRow.addView(propertySwitch);
+            root.addView(toggleRow);
+
+            // 4. Interactive Color Pad Container (dimmed/hidden when current property is OFF)
+            LinearLayout pickerBody = new LinearLayout(ctx);
+            pickerBody.setOrientation(LinearLayout.VERTICAL);
+            root.addView(pickerBody);
+
+            final float[] currentHsv = new float[] {0f, 1f, 1f};
+            Color.colorToHSV(colorState[0], currentHsv);
+
+            final ColorPadView colorPad = new ColorPadView(ctx);
+            LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 155));
+            padLp.bottomMargin = dp(ctx, 10);
+            colorPad.setLayoutParams(padLp);
+            pickerBody.addView(colorPad);
+
+            final HueBarView hueBar = new HueBarView(ctx);
+            LinearLayout.LayoutParams hueLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 28));
+            hueLp.bottomMargin = dp(ctx, 12);
+            hueBar.setLayoutParams(hueLp);
+            pickerBody.addView(hueBar);
+
+            // Quick 12 Swatches (2 rows of 6)
+            final Runnable[] refreshUiHolder = new Runnable[1];
+            for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
+                LinearLayout swatchRow = new LinearLayout(ctx);
+                swatchRow.setOrientation(LinearLayout.HORIZONTAL);
+                swatchRow.setGravity(Gravity.CENTER_HORIZONTAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.bottomMargin = dp(ctx, 6);
+                swatchRow.setLayoutParams(rlp);
+
+                for (int col = 0; col < 6; col++) {
+                    int idx = rowIdx * 6 + col;
+                    final int swatchColor = SWATCH_COLORS[idx];
+                    View swatch = new View(ctx);
+                    swatch.setContentDescription(SWATCH_NAMES[idx]);
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(swatchColor);
+                    bg.setStroke(dp(ctx, 1), 0xFF888888);
+                    swatch.setBackground(bg);
+
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(ctx, 32), dp(ctx, 32));
+                    if (col > 0) slp.leftMargin = dp(ctx, 10);
+                    swatch.setLayoutParams(slp);
+                    swatch.setOnClickListener(v -> {
+                        int t = activeTab[0];
+                        colorState[t] = swatchColor;
+                        enabledState[t] = true;
+                        Color.colorToHSV(swatchColor, currentHsv);
+                        if (refreshUiHolder[0] != null) refreshUiHolder[0].run();
+                    });
+                    swatchRow.addView(swatch);
+                }
+                pickerBody.addView(swatchRow);
+            }
+
+            // Hex input box with live sync
+            final EditText hexInput = new EditText(ctx);
+            hexInput.setHint("#RRGGBB");
+            hexInput.setSingleLine(true);
+            hexInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            LinearLayout.LayoutParams hexLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            hexLp.topMargin = dp(ctx, 4);
+            hexInput.setLayoutParams(hexLp);
+            pickerBody.addView(hexInput);
+
+            Runnable refreshUi = () -> {
+                int t = activeTab[0];
+                // Update Live Key Preview
+                GradientDrawable pGd = new GradientDrawable();
+                pGd.setColor(enabledState[0] ? colorState[0] : 0xFF1E1E22);
+                pGd.setCornerRadius(dp(ctx, cfg.keyRadiusDp));
+                pGd.setStroke(enabledState[1] ? dp(ctx, Math.max(1, cfg.keyBorderDp)) : 0, colorState[1]);
+                preview.setBackground(pGd);
+                preview.setTextColor(enabledState[2] ? colorState[2] : 0xFFE5E5EA);
+
+                // Update Tabs
+                for (int i = 0; i < 3; i++) {
+                    boolean selected = (i == t);
+                    tabViews[i].setText(tabNames[i] + (enabledState[i] ? " •" : " (Off)"));
+                    GradientDrawable tGd = new GradientDrawable();
+                    tGd.setCornerRadius(dp(ctx, 18));
+                    tGd.setColor(selected ? 0xFF334155 : 0xFF1E2026);
+                    tGd.setStroke(dp(ctx, selected ? 2 : 1), selected ? 0xFF60A5FA : 0xFF3A3D45);
+                    tabViews[i].setBackground(tGd);
+                    tabViews[i].setTextColor(selected ? Color.WHITE : 0xFFAAAAAA);
+                }
+
+                // Update Switch & Picker visibility
+                toggleLabel.setText(toggleTitles[t]);
+                propertySwitch.setOnCheckedChangeListener(null);
+                propertySwitch.setChecked(enabledState[t]);
+                propertySwitch.setOnCheckedChangeListener((btn, isChecked) -> {
+                    enabledState[activeTab[0]] = isChecked;
+                    if (refreshUiHolder[0] != null) refreshUiHolder[0].run();
+                });
+
+                pickerBody.setVisibility(enabledState[t] ? View.VISIBLE : View.GONE);
+
+                // Sync Color Pad + Hue Bar + Hex Input
+                colorPad.setHsv(currentHsv[0], currentHsv[1], currentHsv[2]);
+                hueBar.setHue(currentHsv[0]);
+
+                String formatted = ScribeBoardStudioSettings.formatHex(colorState[t]);
+                if (!formatted.equalsIgnoreCase(hexInput.getText().toString().trim())) {
+                    updatingHexProgrammatically[0] = true;
+                    hexInput.setText(formatted);
+                    hexInput.setSelection(formatted.length());
+                    updatingHexProgrammatically[0] = false;
+                }
+            };
+            refreshUiHolder[0] = refreshUi;
+
+            for (int i = 0; i < 3; i++) {
+                final int tabIndex = i;
+                tabViews[i].setOnClickListener(v -> {
+                    activeTab[0] = tabIndex;
+                    Color.colorToHSV(colorState[tabIndex], currentHsv);
+                    refreshUi.run();
+                });
+            }
+
+            colorPad.setOnSatValChangedListener((sat, val) -> {
+                currentHsv[1] = sat;
+                currentHsv[2] = val;
+                int t = activeTab[0];
+                colorState[t] = Color.HSVToColor(currentHsv);
+                enabledState[t] = true;
+                refreshUi.run();
+            });
+
+            hueBar.setOnHueChangedListener(hue -> {
+                currentHsv[0] = hue;
+                int t = activeTab[0];
+                colorState[t] = Color.HSVToColor(currentHsv);
+                enabledState[t] = true;
+                refreshUi.run();
+            });
+
+            hexInput.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override
+                public void afterTextChanged(Editable s) {
+                    if (updatingHexProgrammatically[0] || s == null) return;
+                    String raw = s.toString().trim();
+                    if (raw.startsWith("#")) raw = raw.substring(1);
+                    if (raw.length() == 6) {
+                        try {
+                            int parsed = Color.parseColor("#" + raw);
+                            int t = activeTab[0];
+                            colorState[t] = parsed;
+                            enabledState[t] = true;
+                            Color.colorToHSV(parsed, currentHsv);
+                            colorPad.setHsv(currentHsv[0], currentHsv[1], currentHsv[2]);
+                            hueBar.setHue(currentHsv[0]);
+                            GradientDrawable pGd = new GradientDrawable();
+                            pGd.setColor(enabledState[0] ? colorState[0] : 0xFF1E1E22);
+                            pGd.setCornerRadius(dp(ctx, cfg.keyRadiusDp));
+                            pGd.setStroke(enabledState[1] ? dp(ctx, Math.max(1, cfg.keyBorderDp)) : 0, colorState[1]);
+                            preview.setBackground(pGd);
+                            preview.setTextColor(enabledState[2] ? colorState[2] : 0xFFE5E5EA);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            });
+
+            refreshUi.run();
 
             AlertDialog dialog = new AlertDialog.Builder(ctx)
                     .setTitle("Customize " + title)
                     .setView(scroll)
                     .setPositiveButton("Save", (d, w) -> {
-                        int f = ScribeBoardStudioSettings.parseHexOrDefault(fillHex.getText().toString(), fillColor[0]);
-                        int b = ScribeBoardStudioSettings.parseHexOrDefault(borderHex.getText().toString(), borderColor[0]);
-                        int t = ScribeBoardStudioSettings.parseHexOrDefault(textHex.getText().toString(), textColor[0]);
-                        ScribeBoardStudioSettings.setKeyOverride(ctx, token, f, b, t);
+                        ScribeBoardStudioSettings.setKeyOverride(
+                                ctx, token,
+                                enabledState[0], colorState[0],
+                                enabledState[1], colorState[1],
+                                enabledState[2], colorState[2]);
                         Toast.makeText(ctx, "Saved " + title, Toast.LENGTH_SHORT).show();
                         GboardPatchesSettingsContract.refresh(host);
                     })
@@ -504,50 +798,196 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
         });
     }
 
-    private void addColorPickerSection(Context ctx, LinearLayout parent, String label,
-            int[] colorHolder, EditText hexInput, Runnable onChanged) {
-        TextView header = new TextView(ctx);
-        header.setText(label);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        header.setPadding(0, dp(ctx, 8), 0, dp(ctx, 4));
-        parent.addView(header);
-
-        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
-            LinearLayout swatchRow = new LinearLayout(ctx);
-            swatchRow.setOrientation(LinearLayout.HORIZONTAL);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = dp(ctx, 6);
-            swatchRow.setLayoutParams(rlp);
-
-            for (int col = 0; col < 6; col++) {
-                int idx = rowIdx * 6 + col;
-                final int swatchColor = SWATCH_COLORS[idx];
-                View swatch = new View(ctx);
-                swatch.setContentDescription(SWATCH_NAMES[idx]);
-                GradientDrawable bg = new GradientDrawable();
-                bg.setShape(GradientDrawable.OVAL);
-                bg.setColor(swatchColor);
-                bg.setStroke(dp(ctx, 1), 0xFF888888);
-                swatch.setBackground(bg);
-
-                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 34));
-                slp.rightMargin = dp(ctx, 8);
-                swatch.setLayoutParams(slp);
-                swatch.setOnClickListener(v -> {
-                    colorHolder[0] = swatchColor;
-                    onChanged.run();
-                });
-                swatchRow.addView(swatch);
-            }
-            parent.addView(swatchRow);
+    /** Interactive 2D Saturation (X) x Brightness/Value (Y) color pad with smooth touch dragging. */
+    private static final class ColorPadView extends View {
+        interface OnSatValChangedListener {
+            void onChanged(float sat, float val);
         }
 
-        hexInput.setHint("#RRGGBB");
-        hexInput.setSingleLine(true);
-        hexInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        parent.addView(hexInput);
+        private final Paint padPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint selectorOuter = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint selectorInner = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final float radiusPx;
+
+        private float hue = 0f;
+        private float sat = 1f;
+        private float val = 1f;
+        private OnSatValChangedListener listener;
+
+        ColorPadView(Context context) {
+            super(context);
+            float d = context.getResources().getDisplayMetrics().density;
+            radiusPx = 10f * d;
+            setLayerType(LAYER_TYPE_SOFTWARE, null); // Required for ComposeShader with two LinearGradients
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(1.2f * d);
+            borderPaint.setColor(0x66FFFFFF);
+
+            selectorOuter.setStyle(Paint.Style.STROKE);
+            selectorOuter.setStrokeWidth(2.4f * d);
+            selectorOuter.setColor(Color.WHITE);
+
+            selectorInner.setStyle(Paint.Style.STROKE);
+            selectorInner.setStrokeWidth(1.2f * d);
+            selectorInner.setColor(Color.BLACK);
+        }
+
+        void setOnSatValChangedListener(OnSatValChangedListener l) {
+            this.listener = l;
+        }
+
+        void setHsv(float hue, float sat, float val) {
+            boolean hueChanged = Math.abs(this.hue - hue) > 0.1f;
+            this.hue = Math.max(0f, Math.min(360f, hue));
+            this.sat = Math.max(0f, Math.min(1f, sat));
+            this.val = Math.max(0f, Math.min(1f, val));
+            if (hueChanged && rect.width() > 0 && rect.height() > 0) {
+                rebuildShader();
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            rect.set(2f, 2f, w - 2f, h - 2f);
+            if (rect.width() > 0 && rect.height() > 0) {
+                rebuildShader();
+            }
+        }
+
+        private void rebuildShader() {
+            int pureHueColor = Color.HSVToColor(new float[] {hue, 1f, 1f});
+            Shader satShader = new LinearGradient(
+                    rect.left, rect.top, rect.right, rect.top,
+                    Color.WHITE, pureHueColor, Shader.TileMode.CLAMP);
+            Shader valShader = new LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    Color.WHITE, Color.BLACK, Shader.TileMode.CLAMP);
+            padPaint.setShader(new ComposeShader(satShader, valShader, PorterDuff.Mode.MULTIPLY));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (rect.isEmpty()) return;
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, padPaint);
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint);
+
+            float cx = rect.left + sat * rect.width();
+            float cy = rect.top + (1f - val) * rect.height();
+            float r = getResources().getDisplayMetrics().density * 8f;
+            canvas.drawCircle(cx, cy, r, selectorOuter);
+            canvas.drawCircle(cx, cy, r - getResources().getDisplayMetrics().density * 1.5f, selectorInner);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                ViewParent parent = getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(true);
+                }
+                if (rect.width() > 0 && rect.height() > 0) {
+                    sat = Math.max(0f, Math.min(1f, (event.getX() - rect.left) / rect.width()));
+                    val = 1f - Math.max(0f, Math.min(1f, (event.getY() - rect.top) / rect.height()));
+                    invalidate();
+                    if (listener != null) {
+                        listener.onChanged(sat, val);
+                    }
+                }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+    }
+
+    /** Full-spectrum rainbow Hue slider bar. */
+    private static final class HueBarView extends View {
+        interface OnHueChangedListener {
+            void onChanged(float hue);
+        }
+
+        private static final int[] HUE_COLORS = new int[] {
+                0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF,
+                0xFF0000FF, 0xFFFF00FF, 0xFFFF0000
+        };
+
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final float radiusPx;
+
+        private float hue = 0f;
+        private OnHueChangedListener listener;
+
+        HueBarView(Context context) {
+            super(context);
+            float d = context.getResources().getDisplayMetrics().density;
+            radiusPx = 12f * d;
+            thumbPaint.setStyle(Paint.Style.FILL);
+            thumbPaint.setColor(Color.WHITE);
+            thumbStroke.setStyle(Paint.Style.STROKE);
+            thumbStroke.setStrokeWidth(1.5f * d);
+            thumbStroke.setColor(0xAA000000);
+        }
+
+        void setOnHueChangedListener(OnHueChangedListener l) {
+            this.listener = l;
+        }
+
+        void setHue(float hue) {
+            this.hue = Math.max(0f, Math.min(360f, hue));
+            invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            float padX = getResources().getDisplayMetrics().density * 8f;
+            float padY = getResources().getDisplayMetrics().density * 4f;
+            rect.set(padX, padY, w - padX, h - padY);
+            if (rect.width() > 0) {
+                barPaint.setShader(new LinearGradient(
+                        rect.left, 0f, rect.right, 0f,
+                        HUE_COLORS, null, Shader.TileMode.CLAMP));
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (rect.isEmpty()) return;
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, barPaint);
+            float cx = rect.left + (hue / 360f) * rect.width();
+            float cy = rect.centerY();
+            float r = rect.height() * 0.58f;
+            canvas.drawCircle(cx, cy, r, thumbPaint);
+            canvas.drawCircle(cx, cy, r, thumbStroke);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                ViewParent parent = getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(true);
+                }
+                if (rect.width() > 0) {
+                    float frac = Math.max(0f, Math.min(1f, (event.getX() - rect.left) / rect.width()));
+                    hue = frac * 360f;
+                    invalidate();
+                    if (listener != null) {
+                        listener.onChanged(hue);
+                    }
+                }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
     }
 
     private static String prettyKeyLabel(String token) {
@@ -560,6 +1000,16 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
         if (ScribeBoardStudioSettings.GROUP_LETTERS.equals(token)) return "ABC";
         if (ScribeBoardStudioSettings.GROUP_MODIFIERS.equals(token)) return "MOD";
         return token.toUpperCase(Locale.ROOT);
+    }
+
+    private static String fontModeLabel(ScribeBoardStudioSettings.ConfigSnapshot cfg) {
+        if (ScribeBoardStudioSettings.FONT_MODE_MINECRAFT.equals(cfg.fontMode)) {
+            return ScribeBoardBuiltinFonts.MINECRAFT_DISPLAY_NAME;
+        }
+        if (ScribeBoardStudioSettings.FONT_MODE_CUSTOM.equals(cfg.fontMode)) {
+            return cfg.customFontName.isEmpty() ? "Custom Font" : cfg.customFontName;
+        }
+        return "Default (Gboard)";
     }
 
     private static String groupDisplayName(String groupToken) {
@@ -585,8 +1035,8 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
     private static String animLabel(String anim) {
         if (ScribeBoardStudioSettings.ANIM_ELASTIC_BOUNCE.equals(anim)) return "Elastic Bounce";
         if (ScribeBoardStudioSettings.ANIM_PRISM_WASH.equals(anim)) return "Prism Wash";
-        if (ScribeBoardStudioSettings.ANIM_OFF.equals(anim)) return "Off (Max Battery)";
-        return "Chroma Glow";
+        if (ScribeBoardStudioSettings.ANIM_CHROMA_GLOW.equals(anim)) return "Chroma Glow";
+        return "Off (Max Battery)";
     }
 
     private static String hapticLabel(String haptic) {
