@@ -92,6 +92,21 @@ public final class ScribeBoardStudioTest {
         assertEquals("ScribeBoard Studio", feature.getEntryTitle());
         assertTrue(feature.isAvailable(null));
         assertNotNull(feature.buildScreen(null));
-        assertEquals(4, feature.buildScreen(null).getSections().size());
+        assertEquals(5, feature.buildScreen(null).getSections().size());
+    }
+
+    @Test
+    public void backgroundMediaHeaderValidationDistinguishesGifAndImageFormats() {
+        assertTrue(ScribeBoardBackgroundMediaRuntime.isValidGifOrWebpHeader(
+                new byte[] {'G', 'I', 'F', '8', '9', 'a'}));
+        assertTrue(ScribeBoardBackgroundMediaRuntime.isValidGifOrWebpHeader(
+                new byte[] {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'}));
+        assertFalse(ScribeBoardBackgroundMediaRuntime.isValidGifOrWebpHeader(
+                new byte[] {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A}));
+        assertTrue(ScribeBoardBackgroundMediaRuntime.isValidImageHeader(
+                new byte[] {(byte) 0x89, 'P', 'N', 'G'}));
+        assertTrue(ScribeBoardBackgroundMediaRuntime.isValidImageHeader(
+                new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
+        assertEquals(5000, ScribeBoardBackgroundMediaRuntime.VIDEO_LOOP_LIMIT_MS);
     }
 }
