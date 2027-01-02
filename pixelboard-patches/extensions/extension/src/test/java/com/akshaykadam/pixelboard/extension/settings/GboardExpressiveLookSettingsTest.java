@@ -19,8 +19,8 @@ public final class GboardExpressiveLookSettingsTest {
         preferences.edit().clear().commit();
         GboardExpressiveLookSettings.invalidateCache();
 
-        Assert.assertTrue(GboardExpressiveLookSettings.readEnabled(preferences));
-        Assert.assertTrue(GboardExpressiveLookSettings.isEnabled(context));
+        Assert.assertFalse(GboardExpressiveLookSettings.readEnabled(preferences));
+        Assert.assertFalse(GboardExpressiveLookSettings.isEnabled(context));
     }
 
     @Test
