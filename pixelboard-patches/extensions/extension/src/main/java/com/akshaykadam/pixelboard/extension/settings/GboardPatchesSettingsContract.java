@@ -117,6 +117,10 @@ public final class GboardPatchesSettingsContract {
             throw new UnsupportedOperationException("Binary document import is unavailable");
         }
 
+        default void openDocumentUri(String[] mimeTypes, StringValueConsumer uriConsumer) {
+            throw new UnsupportedOperationException("Document URI import is unavailable");
+        }
+
         default void requestTargetRestart() {
             throw new UnsupportedOperationException("Target restart is unavailable");
         }
@@ -224,6 +228,11 @@ public final class GboardPatchesSettingsContract {
     public static void openBinaryDocument(FeatureHost host, String[] mimeTypes,
             BinaryDocumentConsumer documentConsumer) {
         submit(host, adapter -> adapter.openBinaryDocument(mimeTypes, documentConsumer));
+    }
+
+    public static void openDocumentUri(FeatureHost host, String[] mimeTypes,
+            StringValueConsumer uriConsumer) {
+        submit(host, adapter -> adapter.openDocumentUri(mimeTypes, uriConsumer));
     }
 
     public static void requestTargetRestart(FeatureHost host) {

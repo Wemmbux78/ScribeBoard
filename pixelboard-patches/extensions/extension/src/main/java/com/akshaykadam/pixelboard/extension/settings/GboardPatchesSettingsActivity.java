@@ -151,6 +151,7 @@ public final class GboardPatchesSettingsActivity extends Activity
     private static final int REQUEST_RUNTIME_PERMISSION = 0x4747;
     private static final int REQUEST_CREATE_BINARY_DOCUMENT = 0x4748;
     private static final int REQUEST_OPEN_BINARY_DOCUMENT = 0x4749;
+    private static final int REQUEST_OPEN_DOCUMENT_URI = 0x474A;
     private static final int TOOLBAR_HEIGHT_DP = 56;
     private static final int NO_SCROLL_POSITION_REQUESTED = -1;
     private static final String TOOLBAR_TITLE_PATCHES = "Patches";
@@ -220,6 +221,7 @@ public final class GboardPatchesSettingsActivity extends Activity
     private GboardPatchesSettingsContract.StringValueConsumer pendingTextDocumentReader;
     private PendingBinaryDocumentWrite pendingBinaryDocumentWrite;
     private GboardPatchesSettingsContract.BinaryDocumentConsumer pendingBinaryDocumentReader;
+    private GboardPatchesSettingsContract.StringValueConsumer pendingDocumentUriReader;
     private GboardPatchesSettingsContract.StringValueConsumer pendingDocumentTreeConsumer;
     private GboardPatchesSettingsContract.Feature lifecycleVisibleFeature;
     private boolean featureLifecycleEnabled;
@@ -1053,6 +1055,35 @@ public final class GboardPatchesSettingsActivity extends Activity
     }
 
     @Override
+    @SuppressWarnings("deprecation")
+    public void openDocumentUri(String[] mimeTypes,
+            GboardPatchesSettingsContract.StringValueConsumer uriConsumer) {
+        if (uriConsumer == null) {
+            return;
+        }
+        pendingDocumentUriReader = uriConsumer;
+        String[] normalizedMimeTypes = normalizeMimeTypes(mimeTypes);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                .setType(normalizedMimeTypes.length == 1 ? normalizedMimeTypes[0] : "*/*");
+        if (normalizedMimeTypes.length > 1) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, normalizedMimeTypes);
+        }
+        try {
+            startActivityForResult(intent, REQUEST_OPEN_DOCUMENT_URI);
+        } catch (ActivityNotFoundException ignored) {
+            pendingDocumentUriReader = null;
+            Toast.makeText(this, DOCUMENT_PICKER_FAILED, Toast.LENGTH_SHORT).show();
+        } catch (Throwable throwable) {
+            pendingDocumentUriReader = null;
+            Log.w(TAG, "Failed to launch media URI picker", throwable);
+            Toast.makeText(this, DOCUMENT_PICKER_FAILED, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
     public void requestTargetRestart() {
         requestGboardRestart();
     }
@@ -1202,6 +1233,10 @@ public final class GboardPatchesSettingsActivity extends Activity
         }
         if (requestCode == REQUEST_OPEN_BINARY_DOCUMENT) {
             handleOpenBinaryDocumentResult(resultCode, data);
+            return;
+        }
+        if (requestCode == REQUEST_OPEN_DOCUMENT_URI) {
+            handleOpenDocumentUriResult(resultCode, data);
         }
     }
 
@@ -1508,6 +1543,21 @@ public final class GboardPatchesSettingsActivity extends Activity
         } catch (Throwable throwable) {
             Log.w(TAG, "Failed to write selected binary document", throwable);
             Toast.makeText(this, DOCUMENT_WRITE_FAILED, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleOpenDocumentUriResult(int resultCode, Intent data) {
+        GboardPatchesSettingsContract.StringValueConsumer reader = pendingDocumentUriReader;
+        pendingDocumentUriReader = null;
+        Uri uri = selectedDocumentUri(data);
+        if (resultCode != RESULT_OK || uri == null || reader == null) {
+            return;
+        }
+        try {
+            reader.accept(uri.toString());
+        } catch (Throwable throwable) {
+            Log.w(TAG, "Failed to handle selected media URI", throwable);
+            Toast.makeText(this, DOCUMENT_READ_FAILED, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -3320,7 +3370,7 @@ public final class GboardPatchesSettingsActivity extends Activity
         ScribeBoardStudioFeature studioFeature = new ScribeBoardStudioFeature(context);
         String studioSummary = studioCfg.customFontName.isEmpty()
                 ? "Per-key colors (" + studioCfg.overrides.size()
-                        + " custom), custom .ttf/.otf font picker, 120Hz animations & haptics"
+                        + " custom), Image/GIF/5s Video backgrounds, custom fonts & haptics"
                 : "Font: " + studioCfg.customFontName + " • " + studioCfg.overrides.size()
                         + " custom keys • animations & haptics";
         List<GboardPatchesSettingsContract.Row> studioRows =
