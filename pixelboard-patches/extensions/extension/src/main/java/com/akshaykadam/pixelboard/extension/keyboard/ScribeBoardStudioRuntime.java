@@ -33,11 +33,14 @@ import android.text.TextPaint;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.ImageView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -77,6 +80,14 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<TextView, Typeface>());
     private static final Map<TextView, Float> originalTextSizes =
             Collections.synchronizedMap(new WeakHashMap<TextView, Float>());
+    private static final Map<TextView, Float> lastAppliedTextSizes =
+            Collections.synchronizedMap(new WeakHashMap<TextView, Float>());
+    private static final Map<TextView, Integer> originalTextKeyHeights =
+            Collections.synchronizedMap(new WeakHashMap<TextView, Integer>());
+    private static final Map<View, Boolean> enterPreDrawGuarded =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Map<View, Runnable> pendingDelayedRestyle =
+            Collections.synchronizedMap(new WeakHashMap<View, Runnable>());
     private static final Map<TextView, Boolean> originalFakeBold =
             Collections.synchronizedMap(new WeakHashMap<TextView, Boolean>());
     private static final Map<View, Boolean> layoutListenerAttached =
@@ -100,19 +111,31 @@ public final class ScribeBoardStudioRuntime {
     private ScribeBoardStudioRuntime() {
     }
 
-    /** Schedules lightweight styling once per keyboard layout pass. */
+    /** Schedules lightweight styling once per keyboard layout pass (plus 1 catch-up pass for late-bound Gboard views). */
     public static void onKeyboardView(View view) {
         if (view == null) {
             return;
         }
         try {
             view.post(() -> applyToKeyboardRoot(view.getRootView()));
+            Runnable prev = pendingDelayedRestyle.remove(view);
+            if (prev != null) {
+                view.removeCallbacks(prev);
+            }
+            Runnable followUp = () -> {
+                pendingDelayedRestyle.remove(view);
+                if (view.isAttachedToWindow()) {
+                    applyToKeyboardRoot(view.getRootView());
+                }
+            };
+            pendingDelayedRestyle.put(view, followUp);
+            view.postDelayed(followUp, 75L);
         } catch (Throwable t) {
             Log.w(TAG, "onKeyboardView failed", t);
         }
     }
 
-    /** Applies Background Media / OLED backdrop (or restores Gboard native theme), per-key colors, and custom font. */
+    /** Applies Background Media / OLED backdrop, contextual header Back button, per-key colors, and custom font. */
     public static void applyToKeyboardRoot(View root) {
         if (root == null || !root.isAttachedToWindow()) {
             return;
@@ -122,6 +145,7 @@ public final class ScribeBoardStudioRuntime {
             ScribeBoardStudioSettings.ConfigSnapshot config = ScribeBoardStudioSettings.getConfig(ctx);
             Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
             ScribeBoardBackgroundMediaRuntime.applyBackground(root, config);
+            ScribeBoardHeaderBackButtonRuntime.syncHeaderBackButton(root);
             if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null) {
                 if (!styledKeyDrawables.isEmpty() || !originalTypefaces.isEmpty() || !translucentStockKeys.isEmpty()) {
                     walkAndStyle(root, config, null, false);
@@ -129,6 +153,9 @@ public final class ScribeBoardStudioRuntime {
                 return;
             }
             walkAndStyle(root, config, customFont, false);
+            if (customFont != null) {
+                normalizeOutlierNumpadDigits(root, config, customFont);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "applyToKeyboardRoot failed", t);
         }
@@ -555,6 +582,168 @@ public final class ScribeBoardStudioRuntime {
         }
     }
 
+    private static boolean hasUnexpectedInnerBackground(View current, View keepTarget) {
+        if (current == null || current instanceof TextView || current instanceof ImageView) {
+            return false;
+        }
+        if (current != keepTarget && current.getBackground() != null) {
+            return true;
+        }
+        if (current instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) current;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                if (hasUnexpectedInnerBackground(g.getChildAt(i), keepTarget)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Guards Enter / IME Action keys against Gboard re-attaching its stock Material You
+     * bright-blue pill drawable mid-session when switching input fields or IME actions.
+     */
+    private static void attachEnterPreDrawGuardOnce(View keyRoot, View bgTarget) {
+        if (enterPreDrawGuarded.containsKey(keyRoot)) {
+            return;
+        }
+        enterPreDrawGuarded.put(keyRoot, Boolean.TRUE);
+        final java.lang.ref.WeakReference<View> keyRef = new java.lang.ref.WeakReference<View>(keyRoot);
+        final java.lang.ref.WeakReference<View> targetRef = new java.lang.ref.WeakReference<View>(bgTarget);
+        final ViewTreeObserver.OnPreDrawListener guard = new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                View k = keyRef.get();
+                View t = targetRef.get();
+                if (k == null || t == null || !k.isAttachedToWindow()) {
+                    return true;
+                }
+                ScribeKeyDrawable expected = styledKeyDrawables.get(k);
+                if (expected != null && (t.getBackground() != expected || hasUnexpectedInnerBackground(k, t))) {
+                    clearDuplicateBackgrounds(k, t);
+                    if (t.getBackground() != expected) {
+                        t.setBackground(expected);
+                    }
+                    centerDirectActionIcons(k, t, expected);
+                }
+                return true;
+            }
+        };
+        keyRoot.getViewTreeObserver().addOnPreDrawListener(guard);
+        keyRoot.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                try {
+                    v.getViewTreeObserver().removeOnPreDrawListener(guard);
+                } catch (Throwable ignored) {
+                }
+                enterPreDrawGuarded.remove(v);
+                v.removeOnAttachStateChangeListener(this);
+            }
+        });
+    }
+
+    private static void centerDirectActionIcons(View current, View bgTarget, ScribeKeyDrawable dr) {
+        if (current == null || current.getVisibility() != View.VISIBLE) return;
+        int targetH = bgTarget.getHeight();
+        if (targetH <= 4) return;
+        float boxT = dr.insetT + dr.strokePx;
+        float boxB = targetH - dr.insetB - dr.strokePx;
+        centerActionIconsWalk(current, bgTarget, boxT, boxB);
+    }
+
+    private static void centerActionIconsWalk(View current, View keyRoot, float boxT, float boxB) {
+        if (current == null || current.getVisibility() != View.VISIBLE) return;
+        if (current instanceof ImageView && current.getHeight() > 0) {
+            int[] off = offsetRelativeTo(current, keyRoot);
+            float shiftY = ((boxT + boxB) * 0.5f) - (off[1] + current.getHeight() * 0.5f);
+            float maxShift = (boxB - boxT) * 0.25f;
+            shiftY = Math.max(-maxShift, Math.min(maxShift, shiftY));
+            if (Math.abs(shiftY) < 1.0f) shiftY = 0f;
+            if (Math.abs(current.getTranslationY() - shiftY) > 0.25f) {
+                current.setTranslationY(shiftY);
+            }
+            return;
+        }
+        if (current instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) current;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                centerActionIconsWalk(g.getChildAt(i), keyRoot, boxT, boxB);
+            }
+        }
+    }
+
+    /**
+     * Prevents the first-open Numpad '1' small-digit bug caused by Gboard recycling a small
+     * QWERTY number-row TextView into the tall Numpad layout: if any tall single-digit key
+     * (0-9) renders noticeably smaller than its sibling digits in the same Numpad, promotes
+     * its textSize cleanly to match the rest of the pad.
+     */
+    private static void normalizeOutlierNumpadDigits(View root,
+            ScribeBoardStudioSettings.ConfigSnapshot config, Typeface customFont) {
+        float density = root.getResources().getDisplayMetrics().density;
+        int tallKeyMinHeightPx = Math.round(62f * density);
+        List<TextView> digitTvs = new ArrayList<TextView>();
+        List<View> digitKeys = new ArrayList<View>();
+        collectTallDigitTextViews(root, tallKeyMinHeightPx, digitTvs, digitKeys);
+        if (digitTvs.size() < 4) {
+            return;
+        }
+        float maxTextSize = 0f;
+        for (int i = 0; i < digitTvs.size(); i++) {
+            float sz = digitTvs.get(i).getTextSize();
+            if (sz > maxTextSize) {
+                maxTextSize = sz;
+            }
+        }
+        if (maxTextSize <= 0f) {
+            return;
+        }
+        float threshold = maxTextSize * 0.80f;
+        for (int i = 0; i < digitTvs.size(); i++) {
+            TextView tv = digitTvs.get(i);
+            if (tv.getTextSize() < threshold) {
+                float scale = Math.max(0.5f, config.fontScalePercent / 100f);
+                originalTextSizes.put(tv, Float.valueOf(maxTextSize / scale));
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, maxTextSize);
+                lastAppliedTextSizes.put(tv, Float.valueOf(maxTextSize));
+                originalTextKeyHeights.put(tv, Integer.valueOf(digitKeys.get(i).getHeight()));
+                styleSingleKey(digitKeys.get(i), config, customFont);
+            }
+        }
+    }
+
+    private static void collectTallDigitTextViews(View view, int minHeightPx,
+            List<TextView> outTvs, List<View> outKeys) {
+        if (view == null || view.getVisibility() != View.VISIBLE || isExcludedContainer(view)) {
+            return;
+        }
+        if (view.getClass().getName().endsWith(SOFT_KEY_CLASS_SUFFIX)) {
+            if (view.getHeight() >= minHeightPx && !isHeaderOrNonTypingKey(view)) {
+                TextView primary = findLargestTextView(view);
+                if (primary != null) {
+                    CharSequence t = primary.getText();
+                    if (t != null && t.length() == 1 && Character.isDigit(t.charAt(0))) {
+                        outTvs.add(primary);
+                        outKeys.add(view);
+                    }
+                }
+            }
+            return;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) view;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                collectTallDigitTextViews(g.getChildAt(i), minHeightPx, outTvs, outKeys);
+            }
+        }
+    }
+
     private static void styleSingleKey(View key, ScribeBoardStudioSettings.ConfigSnapshot config,
             Typeface customFont) {
         float density = key.getResources().getDisplayMetrics().density;
@@ -604,8 +793,12 @@ public final class ScribeBoardStudioRuntime {
                 ScribeKeyDrawable existingDrawable = styledKeyDrawables.get(key);
                 Integer prevVer = styledKeyVersions.get(key);
                 String prevTok = styledKeyTokens.get(key);
+                boolean bgReplacedByHost = (existingDrawable != null
+                        && (bgTarget.getBackground() != existingDrawable
+                                || hasUnexpectedInnerBackground(key, bgTarget)));
                 boolean needsRebuild = (prevVer == null || prevVer.intValue() != config.version
                         || !token.equals(prevTok)
+                        || bgReplacedByHost
                         || (existingDrawable == null && (style.fillEnabled || style.borderEnabled))
                         || (existingDrawable != null && !existingDrawable.measuredFromStock
                                 && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4));
@@ -688,6 +881,9 @@ public final class ScribeBoardStudioRuntime {
                         styledKeyTargets.put(key, bgTarget);
                         styledKeyDrawables.put(key, drawable);
                         activeDrawable = drawable;
+                        if (forceFullHeightBottomKey && "enter".equals(token)) {
+                            attachEnterPreDrawGuardOnce(key, bgTarget);
+                        }
                     }
 
                     if (style.textEnabled) {
@@ -999,8 +1195,29 @@ public final class ScribeBoardStudioRuntime {
         }
         if (current instanceof TextView) {
             TextView tv = (TextView) current;
+            float currentSizePx = tv.getTextSize();
+            Float lastApplied = lastAppliedTextSizes.get(tv);
             Float savedOrigSize = originalTextSizes.get(tv);
-            float baseSizePx = savedOrigSize != null ? savedOrigSize.floatValue() : tv.getTextSize();
+            Integer savedKeyH = originalTextKeyHeights.get(tv);
+            int curKeyH = keyRoot.getHeight();
+            boolean keyResizedAcrossLayout = (savedKeyH != null && curKeyH > 4 && savedKeyH.intValue() > 4
+                    && Math.abs(curKeyH - savedKeyH.intValue()) > savedKeyH.intValue() * 0.25f);
+            boolean hostChangedTextSize = (lastApplied != null
+                    && Math.abs(currentSizePx - lastApplied.floatValue()) > 1.0f);
+
+            // Refresh cached native base size whenever Gboard recycles this TextView across layouts
+            // (fixes Numpad '1' staying small after opening QWERTY first!)
+            if (savedOrigSize == null || hostChangedTextSize || keyResizedAcrossLayout) {
+                if (currentSizePx > 0f) {
+                    savedOrigSize = Float.valueOf(currentSizePx);
+                    originalTextSizes.put(tv, savedOrigSize);
+                    if (curKeyH > 4) {
+                        originalTextKeyHeights.put(tv, Integer.valueOf(curKeyH));
+                    }
+                }
+            }
+
+            float baseSizePx = savedOrigSize != null ? savedOrigSize.floatValue() : currentSizePx;
             boolean isPrimary = baseSizePx >= hintThresholdPx;
 
             // 1. Apply or restore custom font & slim scale
@@ -1010,9 +1227,6 @@ public final class ScribeBoardStudioRuntime {
                 }
                 if (!originalFakeBold.containsKey(tv)) {
                     originalFakeBold.put(tv, Boolean.valueOf(tv.getPaint().isFakeBoldText()));
-                }
-                if (savedOrigSize == null && baseSizePx > 0f) {
-                    originalTextSizes.put(tv, Float.valueOf(baseSizePx));
                 }
                 if (tv.getPaint().isFakeBoldText()) {
                     tv.getPaint().setFakeBoldText(false);
@@ -1028,6 +1242,7 @@ public final class ScribeBoardStudioRuntime {
                     if (Math.abs(tv.getTextSize() - targetSizePx) > 0.5f) {
                         tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetSizePx);
                     }
+                    lastAppliedTextSizes.put(tv, Float.valueOf(tv.getTextSize()));
                     if (tv.getIncludeFontPadding()) {
                         tv.setIncludeFontPadding(false);
                     }
@@ -1036,6 +1251,8 @@ public final class ScribeBoardStudioRuntime {
                 Typeface orig = originalTypefaces.remove(tv);
                 Boolean origBold = originalFakeBold.remove(tv);
                 Float origSize = originalTextSizes.remove(tv);
+                lastAppliedTextSizes.remove(tv);
+                originalTextKeyHeights.remove(tv);
                 if (origBold != null) {
                     tv.getPaint().setFakeBoldText(origBold.booleanValue());
                 }
@@ -1059,44 +1276,51 @@ public final class ScribeBoardStudioRuntime {
                 if ((customFont != null || hasCustomBox) && hasValidBox
                         && tv.getWidth() > 0 && tv.getHeight() > 0) {
                     int[] tvOff = offsetRelativeTo(tv, keyRoot);
-                    TextPaint paint = tv.getPaint();
+                    float boxW = boxR - boxL;
+                    float boxH = boxB - boxT;
+                    float boxCenterX = (boxL + boxR) * 0.5f;
+                    float boxCenterY = (boxT + boxB) * 0.5f;
+                    float tvContentCenterX = tvOff[0] + tv.getPaddingLeft()
+                            + (tv.getWidth() - tv.getPaddingLeft() - tv.getPaddingRight()) * 0.5f;
 
-                    // Recover TRUE rendered baseline inside Gboard's AutoSizeTextView
-                    // (works even when mLayout == null or Gboard uses custom onDraw!)
-                    float actualBaseline = resolveTrueBaselineInTextView(tv, text, customFont);
+                    // Detect multi-label dialpad keys ('2 ABC'..'9 WXYZ', '0 +', '* #') and
+                    // off-center dialpad left-column keys ('1') so we NEVER clip them or collide '0' & '+'!
+                    int siblingMode = inspectSiblingLabelLayout(keyRoot, tv, boxT, boxB, boxR, density);
+                    boolean hasSideOrStackedSibling = (siblingMode != 0);
+                    boolean hasVerticalStackedSibling = (siblingMode == 2);
+                    boolean isIntentionallyOffCenterX = Math.abs(boxCenterX - tvContentCenterX) > (boxW * 0.11f);
 
-                    boolean isSingleLower = (text.length() == 1 && Character.isLowerCase(text.charAt(0)));
-                    Rect capBounds = new Rect();
-                    paint.getTextBounds("H0", 0, 2, capBounds);
-                    float capMidRelBaseline = (capBounds.top + capBounds.bottom) * 0.5f;
-                    float refMidRelBaseline;
-                    if (isSingleLower) {
-                        Rect lowerBounds = new Rect();
-                        paint.getTextBounds("nx", 0, 2, lowerBounds);
-                        float lowerMidRelBaseline = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
-                        // Weight lowercase body heavily so a/s/e/w/z/n sit dead-center inside
-                        // each keycap while keeping every letter in the row on ONE shared baseline.
-                        refMidRelBaseline = (lowerMidRelBaseline * 0.80f) + (capMidRelBaseline * 0.20f);
-                    } else {
-                        refMidRelBaseline = capMidRelBaseline;
+                    float shiftY = 0f;
+                    if (!hasVerticalStackedSibling) {
+                        TextPaint paint = tv.getPaint();
+                        float actualBaseline = resolveTrueBaselineInTextView(tv, text, customFont);
+
+                        boolean isSingleLower = (text.length() == 1 && Character.isLowerCase(text.charAt(0)));
+                        Rect capBounds = new Rect();
+                        paint.getTextBounds("H0", 0, 2, capBounds);
+                        float capMidRelBaseline = (capBounds.top + capBounds.bottom) * 0.5f;
+                        float refMidRelBaseline;
+                        if (isSingleLower) {
+                            Rect lowerBounds = new Rect();
+                            paint.getTextBounds("nx", 0, 2, lowerBounds);
+                            float lowerMidRelBaseline = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
+                            refMidRelBaseline = (lowerMidRelBaseline * 0.80f) + (capMidRelBaseline * 0.20f);
+                        } else {
+                            refMidRelBaseline = capMidRelBaseline;
+                        }
+
+                        float glyphCenterY = tvOff[1] + actualBaseline + refMidRelBaseline;
+                        shiftY = boxCenterY - glyphCenterY;
+                        float maxShiftY = boxH * 0.35f;
+                        shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
                     }
 
-                    float glyphCenterY = tvOff[1] + actualBaseline + refMidRelBaseline;
-                    float boxCenterY = (boxT + boxB) * 0.5f;
-                    float boxH = boxB - boxT;
-                    float shiftY = boxCenterY - glyphCenterY;
-                    float maxShiftY = boxH * 0.35f;
-                    shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
-
-                    // Horizontal centering for short labels (Q..P, A..L, Z..M, 1..0)
+                    // Horizontal centering ONLY for truly centered single-label keys (Q..P, A..L, Z..M, QWERTY 1..0).
+                    // Never shift dialpad digits (1..9, 0 +) horizontally into their narrow sub-container edge!
                     float shiftX = 0f;
-                    if (text.length() <= 2) {
-                        float tvContentCenterX = tvOff[0] + tv.getPaddingLeft()
-                                + (tv.getWidth() - tv.getPaddingLeft() - tv.getPaddingRight()) * 0.5f;
-                        float boxCenterX = (boxL + boxR) * 0.5f;
-                        float boxW = boxR - boxL;
+                    if (text.length() <= 2 && !hasSideOrStackedSibling && !isIntentionallyOffCenterX) {
                         shiftX = boxCenterX - tvContentCenterX;
-                        float maxShiftX = boxW * 0.18f;
+                        float maxShiftX = boxW * 0.10f;
                         shiftX = Math.max(-maxShiftX, Math.min(maxShiftX, shiftX));
                     }
 
@@ -1166,6 +1390,64 @@ public final class ScribeBoardStudioRuntime {
      * vertical bounds. Cached per {@code (height, padTop, padBottom, textSize, font)} so every
      * key in a row shares the exact same measurement with zero per-frame allocation.
      */
+    /**
+     * Checks whether {@code keyRoot} contains a visible sibling {@link TextView} other than a
+     * standard top-right hint symbol (for example, {@code ABC}..{@code WXYZ} beside {@code 2}..{@code 9},
+     * or {@code +} stacked with {@code 0} on phone dialpads).
+     *
+     * @return {@code 0} = none (normal single-label or top-right-hint key),
+     *         {@code 1} = side-by-side sibling (e.g. {@code 2 ABC}),
+     *         {@code 2} = vertically stacked sibling (e.g. {@code 0} over {@code +}).
+     */
+    private static int inspectSiblingLabelLayout(View keyRoot, TextView primaryTv,
+            float boxT, float boxB, float boxR, float density) {
+        int[] primaryOff = offsetRelativeTo(primaryTv, keyRoot);
+        float pCenterX = primaryOff[0] + primaryTv.getWidth() * 0.5f;
+        float pCenterY = primaryOff[1] + primaryTv.getHeight() * 0.5f;
+        int[] result = new int[] {0};
+        inspectSiblingWalk(keyRoot, keyRoot, primaryTv, pCenterX, pCenterY, boxT, boxB, boxR, density, result);
+        return result[0];
+    }
+
+    private static void inspectSiblingWalk(View current, View keyRoot, TextView primaryTv,
+            float pCenterX, float pCenterY, float boxT, float boxB, float boxR,
+            float density, int[] result) {
+        if (current == null || current == primaryTv || current.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (current instanceof TextView) {
+            TextView sib = (TextView) current;
+            CharSequence st = sib.getText();
+            if (st != null && st.length() > 0 && sib.getWidth() > 0 && sib.getHeight() > 0) {
+                int[] sOff = offsetRelativeTo(sib, keyRoot);
+                float sCenterX = sOff[0] + sib.getWidth() * 0.5f;
+                float sCenterY = sOff[1] + sib.getHeight() * 0.5f;
+                float boxH = Math.max(1f, boxB - boxT);
+                // Top-right corner hint symbol (% @ # ₹ & ! ?) sits in upper 38% and right side with 1-2 chars
+                boolean isTopRightHint = (st.length() <= 2)
+                        && (sCenterY < boxT + boxH * 0.40f)
+                        && (sCenterX > pCenterX + 4f * density);
+                if (!isTopRightHint) {
+                    float dx = Math.abs(sCenterX - pCenterX);
+                    float dy = Math.abs(sCenterY - pCenterY);
+                    if (dy > dx && dy > 4f * density) {
+                        result[0] = 2; // Vertically stacked (e.g. 0 +)
+                    } else if (result[0] == 0) {
+                        result[0] = 1; // Side-by-side (e.g. 2 ABC)
+                    }
+                }
+            }
+            return;
+        }
+        if (current instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) current;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                inspectSiblingWalk(g.getChildAt(i), keyRoot, primaryTv, pCenterX, pCenterY,
+                        boxT, boxB, boxR, density, result);
+            }
+        }
+    }
+
     private static float resolveTrueBaselineInTextView(TextView tv, CharSequence text, Typeface font) {
         if (cachedBaselineFont != font) {
             measuredBaselineCache.clear();
@@ -1414,13 +1696,14 @@ public final class ScribeBoardStudioRuntime {
             try {
                 String entry = key.getResources().getResourceEntryName(id);
                 if (entry != null) {
-                    if (entry.contains("ime_action")) return "enter";
-                    if (entry.contains("del") || entry.contains("backspace")) return "backspace";
-                    if (entry.contains("shift")) return "shift";
-                    if (entry.contains("space")) return "space";
-                    if (entry.contains("symbol")) return "?123";
-                    if (entry.contains("language") || entry.contains("globe")) return "globe";
-                    if (entry.contains("emoji")) return "emoji";
+                    String low = entry.toLowerCase(Locale.ROOT);
+                    if (low.contains("ime_action") || low.contains("action_key") || low.contains("key_enter")) return "enter";
+                    if (low.contains("del") || low.contains("backspace")) return "backspace";
+                    if (low.contains("shift")) return "shift";
+                    if (low.contains("space")) return "space";
+                    if (low.contains("symbol")) return "?123";
+                    if (low.contains("language") || low.contains("globe")) return "globe";
+                    if (low.contains("emoji")) return "emoji";
                 }
             } catch (Resources.NotFoundException ignored) {
             }
@@ -1435,7 +1718,12 @@ public final class ScribeBoardStudioRuntime {
             if (d.contains("delete") || d.contains("backspace")) return "backspace";
             if (d.contains("shift") || d.contains("caps")) return "shift";
             if (d.contains("space")) return "space";
-            if (d.contains("enter") || d.contains("search") || d.contains("send") || d.contains("go") || d.contains("done")) return "enter";
+            if (d.contains("enter") || d.contains("search") || d.contains("send")
+                    || d.contains("go") || d.contains("done") || d.contains("next")
+                    || d.contains("return") || d.contains("newline") || d.contains("submit")
+                    || d.contains("confirm") || d.contains("previous")) {
+                return "enter";
+            }
             if (d.contains("symbol") || d.contains("123")) return "?123";
             if (d.contains("emoji")) return "emoji";
             if (d.contains("language") || d.contains("next language")) return "globe";
@@ -1445,41 +1733,48 @@ public final class ScribeBoardStudioRuntime {
     }
 
     private static String findPrimaryText(View view) {
-        if (view instanceof TextView) {
-            CharSequence text = ((TextView) view).getText();
-            if (text != null && text.length() > 0) {
-                String s = text.toString().trim();
+        TextView best = findLargestTextView(view);
+        if (best != null) {
+            CharSequence t = best.getText();
+            if (t != null) {
+                String s = t.toString().trim();
                 if (!s.isEmpty()) {
                     return s;
                 }
             }
         }
-        if (view instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) view;
-            String best = null;
-            float bestSize = -1f;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                View child = g.getChildAt(i);
-                if (child instanceof TextView) {
-                    TextView tv = (TextView) child;
-                    CharSequence t = tv.getText();
-                    if (t != null && t.length() > 0) {
-                        String s = t.toString().trim();
-                        if (!s.isEmpty() && tv.getTextSize() > bestSize) {
-                            best = s;
-                            bestSize = tv.getTextSize();
-                        }
-                    }
-                } else {
-                    String nested = findPrimaryText(child);
-                    if (nested != null && !nested.isEmpty() && best == null) {
-                        best = nested;
-                    }
+        return null;
+    }
+
+    private static TextView findLargestTextView(View view) {
+        TextView[] bestTv = new TextView[1];
+        float[] bestSize = new float[] {-1f};
+        findLargestTextViewWalk(view, bestTv, bestSize);
+        return bestTv[0];
+    }
+
+    private static void findLargestTextViewWalk(View view, TextView[] bestTv, float[] bestSize) {
+        if (view == null || view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (view instanceof TextView) {
+            TextView tv = (TextView) view;
+            CharSequence t = tv.getText();
+            if (t != null && !t.toString().trim().isEmpty()) {
+                float sz = tv.getTextSize();
+                if (sz > bestSize[0]) {
+                    bestSize[0] = sz;
+                    bestTv[0] = tv;
                 }
             }
-            return best;
+            return;
         }
-        return null;
+        if (view instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) view;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                findLargestTextViewWalk(g.getChildAt(i), bestTv, bestSize);
+            }
+        }
     }
 
     public static String categorizeKey(String token, View key) {

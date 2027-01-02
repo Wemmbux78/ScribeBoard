@@ -1550,7 +1550,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             }
         } catch (Throwable ignored) {
         }
-        return "1.4.7";
+        return "1.4.8";
     }
 
     private static String bgMediaStatusLabel(ScribeBoardStudioSettings.ConfigSnapshot cfg) {
