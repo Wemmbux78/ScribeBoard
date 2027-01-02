@@ -24,7 +24,18 @@ import android.os.Looper;
 import android.os.StrictMode;
 import android.provider.Settings;
 import android.util.Log;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.Toast;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.akshaykadam.pixelboard.extension.R;
 import com.akshaykadam.pixelboard.extension.settings.GboardSettingsText;
@@ -64,6 +75,7 @@ public final class PixelBoardUpdateManager {
     private static final String PREF_KEY_CACHED_HTML_URL = "cached_html_url";
     private static final String PREF_KEY_CACHED_PUBLISHED_AT = "cached_published_at";
     private static final String PREF_KEY_ACTIVE_DOWNLOAD_ID = "active_download_id";
+    private static final String PREF_KEY_SKIPPED_VERSION = "skipped_release_version";
 
     public enum Status {
         IDLE,
@@ -171,7 +183,7 @@ public final class PixelBoardUpdateManager {
 
     public static boolean isAutoCheckEnabled(Context context) {
         SharedPreferences prefs = preferences(context);
-        return prefs != null && prefs.getBoolean(PREF_KEY_AUTO_CHECK, false);
+        return prefs == null || prefs.getBoolean(PREF_KEY_AUTO_CHECK, true);
     }
 
     public static void setAutoCheckEnabled(Context context, boolean enabled) {
@@ -179,6 +191,25 @@ public final class PixelBoardUpdateManager {
         if (prefs != null) {
             prefs.edit().putBoolean(PREF_KEY_AUTO_CHECK, enabled).apply();
         }
+    }
+
+    public static String getSkippedVersion(Context context) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs == null) return "";
+        String val = prefs.getString(PREF_KEY_SKIPPED_VERSION, "");
+        return val != null ? val : "";
+    }
+
+    public static void setSkippedVersion(Context context, String version) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putString(PREF_KEY_SKIPPED_VERSION, ReleaseInfo.cleanVersion(version)).apply();
+        }
+    }
+
+    public static boolean isVersionSkipped(Context context, String version) {
+        String clean = ReleaseInfo.cleanVersion(version);
+        return !clean.isEmpty() && clean.equals(getSkippedVersion(context));
     }
 
     public static long getLastCheckTime(Context context) {
@@ -231,7 +262,7 @@ public final class PixelBoardUpdateManager {
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod("GET");
                 connection.setRequestProperty("Accept", "application/vnd.github.v3+json");
-                connection.setRequestProperty("User-Agent", "PixelBoard-Android-App");
+                connection.setRequestProperty("User-Agent", "ScribeBoard-Android-App");
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(15000);
 
@@ -349,6 +380,25 @@ public final class PixelBoardUpdateManager {
             return;
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            if (!activity.isFinishing()) {
+                new AlertDialog.Builder(activity)
+                        .setTitle("Allow App Updates")
+                        .setMessage("To install ScribeBoard updates directly inside the app, enable 'Allow from this source' once in Android Settings, then tap Install again.")
+                        .setPositiveButton("Open Settings", (d, w) -> {
+                            Intent settingsIntent = new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + activity.getPackageName()));
+                            settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            activity.startActivity(settingsIntent);
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+            return;
+        }
+
         DownloadManager downloadManager = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
         if (downloadManager == null) {
             openReleasePage(activity, releaseInfo.getApkDownloadUrl());
@@ -387,8 +437,9 @@ public final class PixelBoardUpdateManager {
             }
 
             Context appContext = activity.getApplicationContext();
-            registerDownloadReceiver(appContext, downloadId, onStateChanged);
-            startProgressPolling(appContext, downloadManager, downloadId, onStateChanged);
+            AtomicBoolean installTriggered = new AtomicBoolean(false);
+            registerDownloadReceiver(appContext, downloadId, installTriggered, onStateChanged);
+            startProgressPolling(appContext, downloadManager, downloadId, installTriggered, onStateChanged);
 
         } catch (Throwable throwable) {
             Log.w(TAG, "Failed to enqueue APK download", throwable);
@@ -402,7 +453,7 @@ public final class PixelBoardUpdateManager {
         }
     }
 
-    private void registerDownloadReceiver(Context appContext, long targetDownloadId, Runnable onStateChanged) {
+    private void registerDownloadReceiver(Context appContext, long targetDownloadId, AtomicBoolean installTriggered, Runnable onStateChanged) {
         if (downloadReceiver != null) {
             try {
                 appContext.unregisterReceiver(downloadReceiver);
@@ -441,7 +492,7 @@ public final class PixelBoardUpdateManager {
                             if (onStateChanged != null) {
                                 postToMain(onStateChanged);
                             }
-                            if (apkUri != null) {
+                            if (apkUri != null && installTriggered.compareAndSet(false, true)) {
                                 promptInstallApk(context, apkUri);
                             }
                         } else if (status == DownloadManager.STATUS_FAILED) {
@@ -468,7 +519,7 @@ public final class PixelBoardUpdateManager {
             appContext.registerReceiver(
                     downloadReceiver,
                     new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-                    Context.RECEIVER_NOT_EXPORTED);
+                    Context.RECEIVER_EXPORTED);
         } else {
             appContext.registerReceiver(
                     downloadReceiver,
@@ -480,6 +531,7 @@ public final class PixelBoardUpdateManager {
             Context appContext,
             DownloadManager downloadManager,
             long targetDownloadId,
+            AtomicBoolean installTriggered,
             Runnable onStateChanged) {
         Looper mainLooper = Looper.getMainLooper();
         if (mainLooper == null || downloadManager == null) {
@@ -520,6 +572,9 @@ public final class PixelBoardUpdateManager {
                             lastDownloadedApkUri = apkUri;
                             if (onStateChanged != null) {
                                 onStateChanged.run();
+                            }
+                            if (apkUri != null && installTriggered.compareAndSet(false, true)) {
+                                promptInstallApk(appContext, apkUri);
                             }
                             return;
                         } else if (dmStatus == DownloadManager.STATUS_FAILED) {
@@ -608,5 +663,178 @@ public final class PixelBoardUpdateManager {
         } catch (Throwable throwable) {
             Log.w(TAG, "Failed to open release URL: " + targetUrl, throwable);
         }
+    }
+
+    /**
+     * Shows a LastWave-style in-app update dialog:
+     * - Version badge + changelog
+     * - Big centered Install button (downloads APK with live % progress & opens Android Update popup)
+     * - Two secondary options below: "Install from GitHub" and "Skip this version"
+     */
+    public void showLastWaveUpdateDialog(Activity activity, ReleaseInfo releaseInfo,
+            String installedVersion, Runnable onDismissCallback) {
+        if (activity == null || activity.isFinishing() || releaseInfo == null) {
+            return;
+        }
+        float d = activity.getResources().getDisplayMetrics().density;
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF14161A);
+        int pad = Math.round(20f * d);
+        root.setPadding(pad, Math.round(18f * d), pad, Math.round(18f * d));
+
+        TextView badge = new TextView(activity);
+        badge.setText("NEW UPDATE AVAILABLE");
+        badge.setTextColor(0xFF60A5FA);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(badge);
+
+        TextView title = new TextView(activity);
+        title.setText("ScribeBoard v" + releaseInfo.getVersion());
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setPadding(0, Math.round(4f * d), 0, Math.round(4f * d));
+        root.addView(title);
+
+        String size = releaseInfo.getFormattedFileSize();
+        String metaText = "v" + ReleaseInfo.cleanVersion(installedVersion)
+                + "  →  v" + releaseInfo.getVersion()
+                + (size.isEmpty() ? "" : ("  •  " + size));
+        TextView meta = new TextView(activity);
+        meta.setText(metaText);
+        meta.setTextColor(0xFF9CA3AF);
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        meta.setPadding(0, 0, 0, Math.round(12f * d));
+        root.addView(meta);
+
+        // Scrollable What's New box
+        List<String> highlights = releaseInfo.getChangelogHighlights();
+        if (!highlights.isEmpty()) {
+            ScrollView notesScroll = new ScrollView(activity);
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(130f * d));
+            scrollLp.bottomMargin = Math.round(16f * d);
+            notesScroll.setLayoutParams(scrollLp);
+
+            LinearLayout notesBox = new LinearLayout(activity);
+            notesBox.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable boxBg = new GradientDrawable();
+            boxBg.setColor(0xFF1D2026);
+            boxBg.setCornerRadius(14f * d);
+            notesBox.setBackground(boxBg);
+            int np = Math.round(12f * d);
+            notesBox.setPadding(np, np, np, np);
+
+            for (String item : highlights) {
+                TextView line = new TextView(activity);
+                line.setText("• " + item);
+                line.setTextColor(0xFFE5E7EB);
+                line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                line.setPadding(0, Math.round(3f * d), 0, Math.round(3f * d));
+                notesBox.addView(line);
+            }
+            notesScroll.addView(notesBox);
+            root.addView(notesScroll);
+        }
+
+        // Big centered primary "Install" button (LastWave style)
+        final TextView installBtn = new TextView(activity);
+        installBtn.setText("Install Update");
+        installBtn.setTextColor(Color.WHITE);
+        installBtn.setGravity(Gravity.CENTER);
+        installBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        installBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable primaryBg = new GradientDrawable();
+        primaryBg.setColor(0xFF2563EB);
+        primaryBg.setCornerRadius(24f * d);
+        installBtn.setBackground(primaryBg);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(50f * d));
+        btnLp.bottomMargin = Math.round(12f * d);
+        installBtn.setLayoutParams(btnLp);
+        root.addView(installBtn);
+
+        // Two options below: [ Install from GitHub ]  [ Skip this version ]
+        LinearLayout secondaryRow = new LinearLayout(activity);
+        secondaryRow.setOrientation(LinearLayout.HORIZONTAL);
+        secondaryRow.setGravity(Gravity.CENTER);
+
+        TextView githubBtn = new TextView(activity);
+        githubBtn.setText("Install from GitHub");
+        githubBtn.setTextColor(0xFFD1D5DB);
+        githubBtn.setGravity(Gravity.CENTER);
+        githubBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        githubBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable secBg1 = new GradientDrawable();
+        secBg1.setColor(0xFF22262E);
+        secBg1.setCornerRadius(18f * d);
+        githubBtn.setBackground(secBg1);
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(0, Math.round(42f * d), 1f);
+        gLp.rightMargin = Math.round(6f * d);
+        githubBtn.setLayoutParams(gLp);
+        secondaryRow.addView(githubBtn);
+
+        TextView skipBtn = new TextView(activity);
+        skipBtn.setText("Skip this version");
+        skipBtn.setTextColor(0xFF9CA3AF);
+        skipBtn.setGravity(Gravity.CENTER);
+        skipBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        GradientDrawable secBg2 = new GradientDrawable();
+        secBg2.setColor(0xFF1C1F26);
+        secBg2.setCornerRadius(18f * d);
+        skipBtn.setBackground(secBg2);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, Math.round(42f * d), 1f);
+        sLp.leftMargin = Math.round(6f * d);
+        skipBtn.setLayoutParams(sLp);
+        secondaryRow.addView(skipBtn);
+
+        root.addView(secondaryRow);
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setView(root)
+                .setCancelable(true)
+                .create();
+
+        installBtn.setOnClickListener(v -> {
+            if (currentStatus == Status.DOWNLOADING) {
+                return;
+            }
+            if (currentStatus == Status.DOWNLOAD_COMPLETED && lastDownloadedApkUri != null) {
+                promptInstallApk(activity, lastDownloadedApkUri);
+                return;
+            }
+            downloadAndInstall(activity, releaseInfo, () -> {
+                if (activity.isFinishing()) return;
+                if (currentStatus == Status.DOWNLOADING) {
+                    int pct = getDownloadProgressPercent();
+                    installBtn.setText(pct >= 0 ? ("Downloading... " + pct + "%") : "Downloading...");
+                } else if (currentStatus == Status.DOWNLOAD_COMPLETED) {
+                    installBtn.setText("Tap to Update");
+                } else if (currentStatus == Status.ERROR) {
+                    installBtn.setText("Retry Install");
+                }
+            });
+        });
+
+        githubBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            openReleasePage(activity, releaseInfo.getHtmlUrl());
+        });
+
+        skipBtn.setOnClickListener(v -> {
+            setSkippedVersion(activity, releaseInfo.getVersion());
+            Toast.makeText(activity, "Skipped v" + releaseInfo.getVersion(), Toast.LENGTH_SHORT).show();
+            dialog.dismiss();
+        });
+
+        dialog.setOnDismissListener(d2 -> {
+            if (onDismissCallback != null) {
+                onDismissCallback.run();
+            }
+        });
+        dialog.show();
     }
 }
