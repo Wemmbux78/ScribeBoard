@@ -113,6 +113,7 @@ import com.akshaykadam.pixelboard.extension.BuildConfig;
 import com.akshaykadam.pixelboard.extension.settings.keyboardpreview.GboardKeyboardPreviewController;
 import com.akshaykadam.pixelboard.extension.updater.PixelBoardUpdateFeature;
 import com.akshaykadam.pixelboard.extension.updater.PixelBoardUpdateManager;
+import com.akshaykadam.pixelboard.extension.updater.ReleaseInfo;
 
 public final class GboardPatchesSettingsActivity extends Activity
         implements GboardPatchesSettingsContract.Host {
