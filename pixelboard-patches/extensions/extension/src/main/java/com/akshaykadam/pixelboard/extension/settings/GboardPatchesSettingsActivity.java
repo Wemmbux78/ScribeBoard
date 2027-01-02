@@ -226,6 +226,9 @@ public final class GboardPatchesSettingsActivity extends Activity
     private GboardPatchesSettingsContract.Feature lifecycleVisibleFeature;
     private boolean featureLifecycleEnabled;
     private boolean updatePopupCheckedThisSession;
+    private long lastLiveUpdateRefreshMs;
+    private PixelBoardUpdateManager.Status lastObservedUpdateStatus;
+    private final Runnable liveUpdateStateListener = this::onLiveUpdateStateChanged;
     private GboardPatchesSettingsContract.BooleanValueConsumer pendingPermissionConsumer;
     private volatile GboardPatchesSettingsContract.OfflineSpeechLanguages offlineSpeechLanguages =
             GboardPatchesSettingsContract.OfflineSpeechLanguages.loading();
@@ -292,9 +295,49 @@ public final class GboardPatchesSettingsActivity extends Activity
     protected void onResume() {
         super.onResume();
         featureLifecycleEnabled = true;
+        PixelBoardUpdateManager.getInstance().addStateListener(liveUpdateStateListener);
         applyOrchestration(settingsOrchestrator.accept(
                 GboardPatchesSettingsOrchestrator.Event.resume()));
         maybeCheckAndShowLastWaveUpdatePopup();
+    }
+
+    private void onLiveUpdateStateChanged() {
+        if (!featureLifecycleEnabled || isFinishing()) {
+            return;
+        }
+        GboardPatchesSettingsContract.Feature current = settingsOrchestrator.snapshot().getCurrent();
+        if (!(current instanceof PixelBoardUpdateFeature)) {
+            return;
+        }
+        PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
+        PixelBoardUpdateManager.Status status = mgr.getCurrentStatus();
+        long now = System.currentTimeMillis();
+        boolean statusChanged = (status != lastObservedUpdateStatus);
+        if (!statusChanged && (now - lastLiveUpdateRefreshMs) < 500L) {
+            return;
+        }
+        lastObservedUpdateStatus = status;
+        lastLiveUpdateRefreshMs = now;
+        renderCurrentScreenSafely();
+    }
+
+    public void openUpdatesScreenForLiveProgress() {
+        if (isFinishing()) {
+            return;
+        }
+        GboardPatchesSettingsContract.Feature current = settingsOrchestrator.snapshot().getCurrent();
+        if (current instanceof PixelBoardUpdateFeature) {
+            renderCurrentScreenSafely();
+            return;
+        }
+        ensureFeaturesInitialized();
+        for (GboardPatchesSettingsContract.Feature feature : features) {
+            if (feature instanceof PixelBoardUpdateFeature) {
+                openFeature(feature);
+                return;
+            }
+        }
+        renderCurrentScreenSafely();
     }
 
     private void maybeCheckAndShowLastWaveUpdatePopup() {
@@ -306,27 +349,35 @@ public final class GboardPatchesSettingsActivity extends Activity
             if (!PixelBoardUpdateManager.isAutoCheckEnabled(this)) {
                 return;
             }
-            String installed = resolvePatchVersion();
             PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
+            // Never show popup while a download is already running or completed!
+            if (mgr.isDownloadActiveOrReady()) {
+                return;
+            }
+            String installed = resolvePatchVersion();
             long lastCheck = PixelBoardUpdateManager.getLastCheckTime(this);
             long thirtyMinutesMs = 30L * 60L * 1000L;
             ReleaseInfo cached = mgr.getCachedReleaseInfo(this);
             if (cached != null
                     && cached.isNewerThan(installed)
                     && !PixelBoardUpdateManager.isVersionSkipped(this, cached.getVersion())
+                    && !PixelBoardUpdateManager.hasAutoPromptedForVersion(cached.getVersion())
                     && (System.currentTimeMillis() - lastCheck) < thirtyMinutesMs) {
-                mgr.showLastWaveUpdateDialog(this, cached, installed, null);
+                mgr.showLastWaveUpdateDialog(this, cached, installed,
+                        this::openUpdatesScreenForLiveProgress, null);
                 return;
             }
             if ((System.currentTimeMillis() - lastCheck) < thirtyMinutesMs) {
                 return;
             }
             mgr.checkForUpdates(this, installed, (status, releaseInfo, msg) -> {
-                if (isFinishing()) return;
+                if (isFinishing() || mgr.isDownloadActiveOrReady()) return;
                 if (status == PixelBoardUpdateManager.Status.UPDATE_AVAILABLE
                         && releaseInfo != null
-                        && !PixelBoardUpdateManager.isVersionSkipped(this, releaseInfo.getVersion())) {
-                    mgr.showLastWaveUpdateDialog(this, releaseInfo, installed, null);
+                        && !PixelBoardUpdateManager.isVersionSkipped(this, releaseInfo.getVersion())
+                        && !PixelBoardUpdateManager.hasAutoPromptedForVersion(releaseInfo.getVersion())) {
+                    mgr.showLastWaveUpdateDialog(this, releaseInfo, installed,
+                            this::openUpdatesScreenForLiveProgress, null);
                 }
             });
         } catch (Throwable throwable) {
@@ -336,6 +387,7 @@ public final class GboardPatchesSettingsActivity extends Activity
 
     @Override
     protected void onPause() {
+        PixelBoardUpdateManager.getInstance().removeStateListener(liveUpdateStateListener);
         featureLifecycleEnabled = false;
         applyOrchestration(settingsOrchestrator.accept(
                 GboardPatchesSettingsOrchestrator.Event.pause()));
