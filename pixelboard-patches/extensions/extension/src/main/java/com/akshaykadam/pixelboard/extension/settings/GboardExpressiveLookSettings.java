@@ -22,7 +22,7 @@ import android.content.SharedPreferences;
  */
 public final class GboardExpressiveLookSettings {
     public static final String PREF_KEY_ENABLED = "expressive_look_enabled";
-    public static final boolean DEFAULT_ENABLED = true;
+    public static final boolean DEFAULT_ENABLED = false;
     public static final String PREF_KEY_KEY_BOUNCE_ENABLED = "expressive_key_bounce_enabled";
     public static final boolean DEFAULT_KEY_BOUNCE_ENABLED = true;
     public static final String PREF_KEY_INVERT_TOP_CORNERS = "invert_top_corners";

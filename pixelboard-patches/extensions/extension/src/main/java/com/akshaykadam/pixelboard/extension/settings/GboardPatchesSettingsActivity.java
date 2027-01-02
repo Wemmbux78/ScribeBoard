@@ -107,6 +107,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 import com.akshaykadam.pixelboard.extension.R;
+import com.akshaykadam.pixelboard.extension.keyboard.ScribeBoardStudioFeature;
+import com.akshaykadam.pixelboard.extension.keyboard.ScribeBoardStudioSettings;
 import com.akshaykadam.pixelboard.extension.BuildConfig;
 import com.akshaykadam.pixelboard.extension.settings.keyboardpreview.GboardKeyboardPreviewController;
 import com.akshaykadam.pixelboard.extension.updater.PixelBoardUpdateFeature;
@@ -153,7 +155,7 @@ public final class GboardPatchesSettingsActivity extends Activity
     private static final String TOOLBAR_TITLE_PATCHES = "Patches";
     private static final String ABOUT_AUTHOR_URL = "https://github.com/Akshayykadam";
     private static final String ABOUT_PATCH_REPOSITORY_URL =
-            "https://github.com/Akshayykadam/PixelBoard";
+            "https://github.com/Wemmbux78/ScribeBoard";
     private static final String DOCUMENT_TYPE_FALLBACK = "text/plain";
     private static final String DOCUMENT_PICKER_FAILED = "Unable to open file picker.";
     private static final String DOCUMENT_WRITE_FAILED = "Failed to export file.";
@@ -1721,7 +1723,7 @@ public final class GboardPatchesSettingsActivity extends Activity
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
         footerVersionView = new TextView(this);
-        footerVersionView.setText("PixelBoard " + resolvePatchVersion());
+        footerVersionView.setText("ScribeBoard " + resolvePatchVersion());
         footerVersionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         footerVersionView.setTextColor(palette.textSecondary);
         footerVersionView.setGravity(Gravity.CENTER);
@@ -3273,8 +3275,27 @@ public final class GboardPatchesSettingsActivity extends Activity
                     }
                 }));
 
+        ScribeBoardStudioSettings.ConfigSnapshot studioCfg =
+                ScribeBoardStudioSettings.getConfig(context);
+        ScribeBoardStudioFeature studioFeature = new ScribeBoardStudioFeature(context);
+        String studioSummary = studioCfg.customFontName.isEmpty()
+                ? "Per-key colors (" + studioCfg.overrides.size()
+                        + " custom), custom .ttf/.otf font picker, 120Hz animations & haptics"
+                : "Font: " + studioCfg.customFontName + " • " + studioCfg.overrides.size()
+                        + " custom keys • animations & haptics";
+        List<GboardPatchesSettingsContract.Row> studioRows =
+                new ArrayList<GboardPatchesSettingsContract.Row>();
+        studioRows.add(new GboardPatchesSettingsContract.NavigationRow(
+                "ScribeBoard Studio",
+                studioSummary,
+                true,
+                () -> openFeature(studioFeature)));
+
         List<GboardPatchesSettingsContract.Section> sections =
                 new ArrayList<GboardPatchesSettingsContract.Section>();
+        sections.add(new GboardPatchesSettingsContract.Section(
+                "ScribeBoard Studio",
+                studioRows));
         sections.add(new GboardPatchesSettingsContract.Section(
                 GboardSettingsText.get(context, R.string.gboard_patches_section_writing_tools),
                 writingToolsRows));
