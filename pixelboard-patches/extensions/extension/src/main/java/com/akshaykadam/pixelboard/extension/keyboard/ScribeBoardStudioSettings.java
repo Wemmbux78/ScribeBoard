@@ -14,6 +14,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.util.Log;
 
+import com.akshaykadam.pixelboard.extension.settings.GboardExpressiveLookSettings;
+import com.akshaykadam.pixelboard.extension.settings.GboardRoundedKeysSettings;
 import com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettings;
 
 import org.json.JSONObject;
@@ -44,11 +46,13 @@ public final class ScribeBoardStudioSettings {
     public static final String PREF_HAPTIC_STRENGTH = "scribe_haptic_strength";
     public static final String PREF_PER_KEY_JSON = "scribe_per_key_json";
     public static final String PREF_CUSTOM_FONT_NAME = "scribe_custom_font_name";
+    private static final String PREF_CLEAN_BASE_MIGRATED = "scribe_clean_base_v3";
 
+    public static final String PRESET_STOCK = "stock";
+    public static final String PRESET_OLED_STEALTH = "oled_stealth";
     public static final String PRESET_OLED_NEON = "oled_neon";
     public static final String PRESET_OLED_MONO = "oled_mono";
     public static final String PRESET_CUSTOM = "custom";
-    public static final String PRESET_STOCK = "stock";
 
     public static final String ANIM_CHROMA_GLOW = "chroma_glow";
     public static final String ANIM_ELASTIC_BOUNCE = "elastic_bounce";
@@ -114,15 +118,20 @@ public final class ScribeBoardStudioSettings {
     private static volatile boolean fontLoaded;
     private static volatile Typeface cachedCustomFont;
 
-    // Built-in OLED Neon preset (pitch-black OLED backdrop, red number row, matte letters, purple modifiers)
-    private static final KeyStyle NEON_NUMBER = new KeyStyle(0xFFC62828, 0xFFFFFFFF, 0xFFFFFFFF);
-    private static final KeyStyle NEON_LETTER = new KeyStyle(0xFF141414, 0xFF3A3A3A, 0xFFF5F5F5);
-    private static final KeyStyle NEON_MODIFIER = new KeyStyle(0xFF4A148C, 0xFF9C64FF, 0xFFFFFFFF);
+    // Sleek OLED Stealth preset (pure black backdrop, refined dark graphite keys)
+    private static final KeyStyle STEALTH_NUMBER = new KeyStyle(0xFF1C1C1E, 0xFF343438, 0xFFE5E5EA);
+    private static final KeyStyle STEALTH_LETTER = new KeyStyle(0xFF161618, 0xFF2A2A2E, 0xFFF5F5F7);
+    private static final KeyStyle STEALTH_MODIFIER = new KeyStyle(0xFF242428, 0xFF3C3C42, 0xFFFFFFFF);
 
-    // Built-in OLED Monochrome preset (matches minimal monochrome Good Lock theme)
-    private static final KeyStyle MONO_NUMBER = new KeyStyle(0xFF161616, 0xFFFFFFFF, 0xFFFFFFFF);
-    private static final KeyStyle MONO_LETTER = new KeyStyle(0xFF0A0A0A, 0xFFBDBDBD, 0xFFFFFFFF);
-    private static final KeyStyle MONO_MODIFIER = new KeyStyle(0xFF1F1F1F, 0xFFFFFFFF, 0xFFFFFFFF);
+    // Refined OLED Red & Purple preset (deeper crimson numbers, matte charcoal letters, indigo-purple modifiers)
+    private static final KeyStyle NEON_NUMBER = new KeyStyle(0xFFB71C1C, 0x99FFFFFF, 0xFFFFFFFF);
+    private static final KeyStyle NEON_LETTER = new KeyStyle(0xFF151517, 0xFF2E2E33, 0xFFF5F5F7);
+    private static final KeyStyle NEON_MODIFIER = new KeyStyle(0xFF3B1578, 0xAA9C64FF, 0xFFFFFFFF);
+
+    // Clean OLED Monochrome preset (matches minimal black & white Good Lock icons)
+    private static final KeyStyle MONO_NUMBER = new KeyStyle(0xFF141414, 0xCCFFFFFF, 0xFFFFFFFF);
+    private static final KeyStyle MONO_LETTER = new KeyStyle(0xFF0A0A0A, 0x66FFFFFF, 0xFFFFFFFF);
+    private static final KeyStyle MONO_MODIFIER = new KeyStyle(0xFF1E1E1E, 0xCCFFFFFF, 0xFFFFFFFF);
 
     private ScribeBoardStudioSettings() {
     }
@@ -148,13 +157,29 @@ public final class ScribeBoardStudioSettings {
             return snap;
         }
         SharedPreferences prefs = context != null ? preferences(context) : null;
+        if (prefs != null && !prefs.getBoolean(PREF_CLEAN_BASE_MIGRATED, false)) {
+            prefs.edit()
+                    .putString(PREF_PRESET, PRESET_STOCK)
+                    .putBoolean(PREF_OLED_BG, false)
+                    .putString(PREF_ANIM_STYLE, ANIM_OFF)
+                    .putString(PREF_HAPTIC_STRENGTH, HAPTIC_DEFAULT)
+                    .putBoolean(GboardExpressiveLookSettings.PREF_KEY_ENABLED, false)
+                    .putBoolean(GboardExpressiveLookSettings.PREF_KEY_KEY_BOUNCE_ENABLED, false)
+                    .putBoolean(PREF_CLEAN_BASE_MIGRATED, true)
+                    .apply();
+            GboardExpressiveLookSettings.invalidateCache();
+            if (context != null) {
+                GboardRoundedKeysSettings.applyToGboardPreferences(context, false);
+            }
+        }
+        // Default to clean native Gboard look until user selects a preset or paints individual keys
         boolean enabled = prefs == null || prefs.getBoolean(PREF_ENABLED, true);
-        String preset = prefs != null ? prefs.getString(PREF_PRESET, PRESET_OLED_NEON) : PRESET_OLED_NEON;
-        boolean oledBg = prefs == null || prefs.getBoolean(PREF_OLED_BG, true);
-        int radiusDp = prefs != null ? prefs.getInt(PREF_KEY_RADIUS_DP, 10) : 10;
+        String preset = prefs != null ? prefs.getString(PREF_PRESET, PRESET_STOCK) : PRESET_STOCK;
+        boolean oledBg = prefs != null && prefs.getBoolean(PREF_OLED_BG, false);
+        int radiusDp = prefs != null ? prefs.getInt(PREF_KEY_RADIUS_DP, 8) : 8;
         int borderDp = prefs != null ? prefs.getInt(PREF_KEY_BORDER_DP, 1) : 1;
-        String anim = prefs != null ? prefs.getString(PREF_ANIM_STYLE, ANIM_CHROMA_GLOW) : ANIM_CHROMA_GLOW;
-        String haptic = prefs != null ? prefs.getString(PREF_HAPTIC_STRENGTH, HAPTIC_CRISP) : HAPTIC_CRISP;
+        String anim = prefs != null ? prefs.getString(PREF_ANIM_STYLE, ANIM_OFF) : ANIM_OFF;
+        String haptic = prefs != null ? prefs.getString(PREF_HAPTIC_STRENGTH, HAPTIC_DEFAULT) : HAPTIC_DEFAULT;
         String fontName = prefs != null ? prefs.getString(PREF_CUSTOM_FONT_NAME, "") : "";
         String rawJson = prefs != null ? prefs.getString(PREF_PER_KEY_JSON, "{}") : "{}";
         Map<String, KeyStyle> overrides = parseOverrides(rawJson);
@@ -186,11 +211,13 @@ public final class ScribeBoardStudioSettings {
         SharedPreferences prefs = preferences(context);
         if (prefs != null) {
             String safe = sanitizePreset(preset);
-            SharedPreferences.Editor ed = prefs.edit().putString(PREF_PRESET, safe);
+            SharedPreferences.Editor ed = prefs.edit()
+                    .putString(PREF_PRESET, safe)
+                    .putBoolean(PREF_ENABLED, true);
             if (PRESET_STOCK.equals(safe)) {
-                ed.putBoolean(PREF_ENABLED, false);
+                ed.putBoolean(PREF_OLED_BG, false);
             } else {
-                ed.putBoolean(PREF_ENABLED, true);
+                ed.putBoolean(PREF_OLED_BG, true);
             }
             ed.apply();
             invalidateCache();
@@ -287,12 +314,12 @@ public final class ScribeBoardStudioSettings {
 
     /**
      * Resolves the effective style for a key token with strict precedence:
-     * 1. Exact individual key override (e.g. "7", "n", "space", "enter")
+     * 1. Exact individual key override (e.g. "7", "n", "space", "enter") - works EVEN on Stock preset!
      * 2. Group override (GROUP_NUMBERS / GROUP_LETTERS / GROUP_MODIFIERS)
-     * 3. Active preset (OLED Neon / OLED Mono)
+     * 3. Active OLED preset (returns null on Stock preset so untouched keys stay native Gboard)
      */
     public static KeyStyle resolveKeyStyle(ConfigSnapshot config, String rawToken, String category) {
-        if (config == null || !config.enabled || PRESET_STOCK.equals(config.preset)) {
+        if (config == null || !config.enabled) {
             return null;
         }
         String token = normalizeKeyToken(rawToken);
@@ -310,15 +337,32 @@ public final class ScribeBoardStudioSettings {
         if (groupOverride != null) {
             return groupOverride;
         }
+        if (PRESET_STOCK.equals(config.preset)) {
+            return null;
+        }
+        if (PRESET_OLED_STEALTH.equals(config.preset) || PRESET_CUSTOM.equals(config.preset)) {
+            if ("number".equals(category)) return STEALTH_NUMBER;
+            if ("modifier".equals(category)) return STEALTH_MODIFIER;
+            return STEALTH_LETTER;
+        }
         if (PRESET_OLED_MONO.equals(config.preset)) {
             if ("number".equals(category)) return MONO_NUMBER;
             if ("modifier".equals(category)) return MONO_MODIFIER;
             return MONO_LETTER;
         }
-        // Default: OLED Neon
+        // OLED Neon (Refined Red & Purple)
         if ("number".equals(category)) return NEON_NUMBER;
         if ("modifier".equals(category)) return NEON_MODIFIER;
         return NEON_LETTER;
+    }
+
+    public static boolean hasAnyVisualStyling(ConfigSnapshot config) {
+        if (config == null || !config.enabled) {
+            return false;
+        }
+        return config.oledBackground
+                || !PRESET_STOCK.equals(config.preset)
+                || !config.overrides.isEmpty();
     }
 
     public static File getCustomFontFile(Context context) {
@@ -416,7 +460,6 @@ public final class ScribeBoardStudioSettings {
         return cachedCustomFont;
     }
 
-    /** Checks standard TrueType (00010000 / true), OpenType (OTTO), or TTC (ttcf) magic bytes. */
     public static boolean isValidFontHeader(byte[] data) {
         if (data == null || data.length < 4) {
             return false;
@@ -486,8 +529,8 @@ public final class ScribeBoardStudioSettings {
                 String key = keys.next();
                 JSONObject obj = root.optJSONObject(key);
                 if (obj == null) continue;
-                int f = parseHexOrDefault(obj.optString("f", "#141414"), 0xFF141414);
-                int b = parseHexOrDefault(obj.optString("b", "#3A3A3A"), 0xFF3A3A3A);
+                int f = parseHexOrDefault(obj.optString("f", "#161618"), 0xFF161618);
+                int b = parseHexOrDefault(obj.optString("b", "#2A2A2E"), 0xFF2A2A2E);
                 int t = parseHexOrDefault(obj.optString("t", "#FFFFFF"), 0xFFFFFFFF);
                 map.put(normalizeKeyToken(key), new KeyStyle(f, b, t));
             }
@@ -497,25 +540,28 @@ public final class ScribeBoardStudioSettings {
     }
 
     private static String sanitizePreset(String p) {
-        if (PRESET_OLED_MONO.equals(p) || PRESET_CUSTOM.equals(p) || PRESET_STOCK.equals(p)) {
+        if (PRESET_OLED_STEALTH.equals(p) || PRESET_OLED_NEON.equals(p)
+                || PRESET_OLED_MONO.equals(p) || PRESET_CUSTOM.equals(p)
+                || PRESET_STOCK.equals(p)) {
             return p;
         }
-        return PRESET_OLED_NEON;
+        return PRESET_STOCK;
     }
 
     private static String sanitizeAnim(String a) {
-        if (ANIM_ELASTIC_BOUNCE.equals(a) || ANIM_PRISM_WASH.equals(a) || ANIM_OFF.equals(a)) {
+        if (ANIM_CHROMA_GLOW.equals(a) || ANIM_ELASTIC_BOUNCE.equals(a)
+                || ANIM_PRISM_WASH.equals(a) || ANIM_OFF.equals(a)) {
             return a;
         }
-        return ANIM_CHROMA_GLOW;
+        return ANIM_OFF;
     }
 
     private static String sanitizeHaptic(String h) {
-        if (HAPTIC_DEFAULT.equals(h) || HAPTIC_LIGHT.equals(h)
+        if (HAPTIC_LIGHT.equals(h) || HAPTIC_CRISP.equals(h)
                 || HAPTIC_MECHANICAL.equals(h) || HAPTIC_STRONG.equals(h)) {
             return h;
         }
-        return HAPTIC_CRISP;
+        return HAPTIC_DEFAULT;
     }
 
     private static int clamp(int value, int min, int max) {

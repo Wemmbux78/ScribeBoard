@@ -59,6 +59,7 @@ public final class GboardKeyboardAppearanceRuntime {
 
     public static void onKeyboardLayout(View keyboard) {
         scheduleBackdrop(keyboard, null);
+        ScribeBoardStudioRuntime.onKeyboardView(keyboard);
     }
 
     public static void adjustKeyboardInsets(InputMethodService service, InputMethodService.Insets insets) {

@@ -269,6 +269,9 @@ public final class GboardExpressiveLookRuntime {
                 }
                 return;
             }
+            if (ScribeBoardStudioRuntime.isHeaderOrNonTypingKey(key)) {
+                return;
+            }
             if (ScribeBoardStudioRuntime.onSoftKeyPressed(key, pressed)) {
                 return;
             }

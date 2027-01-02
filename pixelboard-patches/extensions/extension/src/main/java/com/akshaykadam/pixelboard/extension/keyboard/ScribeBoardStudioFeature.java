@@ -89,7 +89,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 new ArrayList<GboardPatchesSettingsContract.Row>();
         themeRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "Enable ScribeBoard Studio",
-                "Apply custom per-key colors, OLED backdrop, and 120Hz effects",
+                "Applies your custom per-key colors, fonts, and effects on top of Gboard",
                 true,
                 cfg.enabled,
                 checked -> {
@@ -106,16 +106,16 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                         host,
                         "Theme Preset",
                         new String[] {
+                                "Stock Google Look (Only Custom Keys Recolored)",
+                                "OLED Stealth (Sleek Black & Graphite)",
                                 "OLED Neon (Red Numbers + Purple Modifiers)",
-                                "OLED Monochrome (Minimal Black & White)",
-                                "Custom Palette",
-                                "Stock Google Look (Off)"
+                                "OLED Monochrome (Minimal Black & White)"
                         },
                         new String[] {
+                                ScribeBoardStudioSettings.PRESET_STOCK,
+                                ScribeBoardStudioSettings.PRESET_OLED_STEALTH,
                                 ScribeBoardStudioSettings.PRESET_OLED_NEON,
-                                ScribeBoardStudioSettings.PRESET_OLED_MONO,
-                                ScribeBoardStudioSettings.PRESET_CUSTOM,
-                                ScribeBoardStudioSettings.PRESET_STOCK
+                                ScribeBoardStudioSettings.PRESET_OLED_MONO
                         },
                         cfg.preset,
                         null,
@@ -232,9 +232,9 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                         host,
                         "Keypress Haptic Feel",
                         new String[] {
-                                "System Default",
+                                "Gboard Default (Native)",
                                 "Light Tap",
-                                "Crisp Click (Recommended)",
+                                "Crisp Click",
                                 "Mechanical Thock",
                                 "Strong Tactile"
                         },
@@ -267,7 +267,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 true,
                 () -> GboardPatchesSettingsContract.openBinaryDocument(
                         host,
-                        new String[] {"font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*"},
+                        new String[] {"*/*"},
                         doc -> {
                             if (doc == null || ctx == null) return;
                             boolean ok = ScribeBoardStudioSettings.installCustomFont(
@@ -575,10 +575,11 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
     }
 
     private static String presetLabel(String preset) {
+        if (ScribeBoardStudioSettings.PRESET_OLED_STEALTH.equals(preset)) return "OLED Stealth";
+        if (ScribeBoardStudioSettings.PRESET_OLED_NEON.equals(preset)) return "OLED Neon";
         if (ScribeBoardStudioSettings.PRESET_OLED_MONO.equals(preset)) return "OLED Monochrome";
         if (ScribeBoardStudioSettings.PRESET_CUSTOM.equals(preset)) return "Custom";
-        if (ScribeBoardStudioSettings.PRESET_STOCK.equals(preset)) return "Stock Google";
-        return "OLED Neon";
+        return "Stock Google";
     }
 
     private static String animLabel(String anim) {
@@ -589,11 +590,11 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
     }
 
     private static String hapticLabel(String haptic) {
-        if (ScribeBoardStudioSettings.HAPTIC_DEFAULT.equals(haptic)) return "System Default";
         if (ScribeBoardStudioSettings.HAPTIC_LIGHT.equals(haptic)) return "Light Tap";
+        if (ScribeBoardStudioSettings.HAPTIC_CRISP.equals(haptic)) return "Crisp Click";
         if (ScribeBoardStudioSettings.HAPTIC_MECHANICAL.equals(haptic)) return "Mechanical";
         if (ScribeBoardStudioSettings.HAPTIC_STRONG.equals(haptic)) return "Strong Tactile";
-        return "Crisp Click";
+        return "Gboard Default";
     }
 
     private static int dp(Context ctx, int value) {
