@@ -50,6 +50,18 @@ public final class ScribeBoardStudioSettings {
     public static final String PREF_FONT_MODE = "scribe_font_mode";
     public static final String PREF_FONT_SCALE_PERCENT = "scribe_font_scale_percent";
     public static final int DEFAULT_FONT_SCALE_PERCENT = 82;
+    public static final String PREF_BG_MEDIA_MODE = "scribe_bg_media_mode";
+    public static final String PREF_BG_MEDIA_NAME = "scribe_bg_media_name";
+    public static final String PREF_BG_DIM_PERCENT = "scribe_bg_dim_percent";
+    public static final String PREF_BG_KEY_OPACITY = "scribe_bg_key_opacity";
+    public static final String PREF_BG_BATTERY_SAVER = "scribe_bg_battery_saver";
+
+    public static final String BG_MEDIA_NONE = "none";
+    public static final String BG_MEDIA_IMAGE = "image";
+    public static final String BG_MEDIA_GIF = "gif";
+    public static final String BG_MEDIA_VIDEO = "video";
+    public static final int DEFAULT_BG_DIM_PERCENT = 45;
+    public static final int DEFAULT_BG_KEY_OPACITY = 65;
     private static final String PREF_CLEAN_BASE_MIGRATED = "scribe_clean_base_v3";
 
     public static final String FONT_MODE_DEFAULT = "default";
@@ -79,6 +91,10 @@ public final class ScribeBoardStudioSettings {
 
     private static final String CUSTOM_FONT_FILENAME = "scribeboard_custom_font.ttf";
     private static final String MINECRAFT_FONT_FILENAME = "scribeboard_builtin_minecraft.otf";
+    private static final String BG_IMAGE_FILENAME = "scribeboard_bg_image.jpg";
+    private static final String BG_GIF_FILENAME = "scribeboard_bg_gif.gif";
+    private static final String BG_VIDEO_FILENAME = "scribeboard_bg_video.mp4";
+    private static final String BG_VIDEO_THUMB_FILENAME = "scribeboard_bg_video_thumb.jpg";
 
     /** Immutable resolved color style for a single keycap with independent per-property toggles. */
     public static final class KeyStyle {
@@ -118,6 +134,11 @@ public final class ScribeBoardStudioSettings {
         public final String fontMode;
         public final String customFontName;
         public final int fontScalePercent;
+        public final String bgMediaMode;
+        public final String bgMediaName;
+        public final int bgDimPercent;
+        public final int bgKeyOpacityPercent;
+        public final boolean bgBatterySaver;
         public final Map<String, KeyStyle> overrides;
 
         ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
@@ -142,6 +163,17 @@ public final class ScribeBoardStudioSettings {
                 int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
                 String fontMode, String customFontName, int fontScalePercent,
                 Map<String, KeyStyle> overrides) {
+            this(version, enabled, preset, oledBackground, keyRadiusDp, keyBorderDp,
+                    animStyle, hapticStrength, fontMode, customFontName, fontScalePercent,
+                    BG_MEDIA_NONE, "", DEFAULT_BG_DIM_PERCENT, DEFAULT_BG_KEY_OPACITY, true, overrides);
+        }
+
+        ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
+                int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
+                String fontMode, String customFontName, int fontScalePercent,
+                String bgMediaMode, String bgMediaName, int bgDimPercent,
+                int bgKeyOpacityPercent, boolean bgBatterySaver,
+                Map<String, KeyStyle> overrides) {
             this.version = version;
             this.enabled = enabled;
             this.preset = preset;
@@ -153,6 +185,11 @@ public final class ScribeBoardStudioSettings {
             this.fontMode = sanitizeFontMode(fontMode);
             this.customFontName = customFontName != null ? customFontName : "";
             this.fontScalePercent = clamp(fontScalePercent, 65, 110);
+            this.bgMediaMode = sanitizeBgMediaMode(bgMediaMode);
+            this.bgMediaName = bgMediaName != null ? bgMediaName : "";
+            this.bgDimPercent = clamp(bgDimPercent, 0, 80);
+            this.bgKeyOpacityPercent = clamp(bgKeyOpacityPercent, 30, 100);
+            this.bgBatterySaver = bgBatterySaver;
             this.overrides = overrides;
         }
     }
@@ -243,6 +280,12 @@ public final class ScribeBoardStudioSettings {
         int fontScale = prefs != null
                 ? prefs.getInt(PREF_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
                 : DEFAULT_FONT_SCALE_PERCENT;
+        String bgMode = prefs != null ? prefs.getString(PREF_BG_MEDIA_MODE, BG_MEDIA_NONE) : BG_MEDIA_NONE;
+        String bgName = prefs != null ? prefs.getString(PREF_BG_MEDIA_NAME, "") : "";
+        int bgDim = prefs != null ? prefs.getInt(PREF_BG_DIM_PERCENT, DEFAULT_BG_DIM_PERCENT) : DEFAULT_BG_DIM_PERCENT;
+        int bgKeyOp = prefs != null ? prefs.getInt(PREF_BG_KEY_OPACITY, DEFAULT_BG_KEY_OPACITY) : DEFAULT_BG_KEY_OPACITY;
+        boolean bgSaver = prefs == null || prefs.getBoolean(PREF_BG_BATTERY_SAVER, true);
+
         String rawJson = prefs != null ? prefs.getString(PREF_PER_KEY_JSON, "{}") : "{}";
         Map<String, KeyStyle> overrides = parseOverrides(rawJson);
 
@@ -258,6 +301,11 @@ public final class ScribeBoardStudioSettings {
                 fontMode,
                 activeFontDisplay,
                 clamp(fontScale, 65, 110),
+                sanitizeBgMediaMode(bgMode),
+                bgName != null ? bgName : "",
+                clamp(bgDim, 0, 80),
+                clamp(bgKeyOp, 30, 100),
+                bgSaver,
                 Collections.unmodifiableMap(overrides));
         cachedSnapshot = snap;
         return snap;
@@ -291,7 +339,11 @@ public final class ScribeBoardStudioSettings {
     public static void setOledBackground(Context context, boolean enabled) {
         SharedPreferences prefs = preferences(context);
         if (prefs != null) {
-            prefs.edit().putBoolean(PREF_OLED_BG, enabled).apply();
+            SharedPreferences.Editor ed = prefs.edit().putBoolean(PREF_OLED_BG, enabled);
+            if (enabled) {
+                ed.putString(PREF_BG_MEDIA_MODE, BG_MEDIA_NONE);
+            }
+            ed.apply();
             invalidateCache();
         }
     }
@@ -334,6 +386,80 @@ public final class ScribeBoardStudioSettings {
             prefs.edit().putInt(PREF_FONT_SCALE_PERCENT, clamp(percent, 65, 110)).apply();
             invalidateCache();
         }
+    }
+
+    public static void setBackgroundMedia(Context context, String mode, String displayName) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            String safeMode = sanitizeBgMediaMode(mode);
+            SharedPreferences.Editor ed = prefs.edit()
+                    .putString(PREF_BG_MEDIA_MODE, safeMode)
+                    .putString(PREF_BG_MEDIA_NAME, displayName != null ? displayName : "");
+            if (!BG_MEDIA_NONE.equals(safeMode)) {
+                ed.putBoolean(PREF_ENABLED, true);
+                ed.putBoolean(PREF_OLED_BG, false);
+            }
+            ed.apply();
+            invalidateCache();
+        }
+    }
+
+    public static void clearBackgroundMedia(Context context) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit()
+                    .putString(PREF_BG_MEDIA_MODE, BG_MEDIA_NONE)
+                    .remove(PREF_BG_MEDIA_NAME)
+                    .apply();
+            invalidateCache();
+        }
+    }
+
+    public static void setBackgroundDimPercent(Context context, int percent) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putInt(PREF_BG_DIM_PERCENT, clamp(percent, 0, 80)).apply();
+            invalidateCache();
+        }
+    }
+
+    public static void setBackgroundKeyOpacityPercent(Context context, int percent) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putInt(PREF_BG_KEY_OPACITY, clamp(percent, 30, 100)).apply();
+            invalidateCache();
+        }
+    }
+
+    public static void setBackgroundBatterySaver(Context context, boolean enabled) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putBoolean(PREF_BG_BATTERY_SAVER, enabled).apply();
+            invalidateCache();
+        }
+    }
+
+    public static File getBackgroundImageFile(Context context) {
+        return resolveStorageFile(context, BG_IMAGE_FILENAME);
+    }
+
+    public static File getBackgroundGifFile(Context context) {
+        return resolveStorageFile(context, BG_GIF_FILENAME);
+    }
+
+    public static File getBackgroundVideoFile(Context context) {
+        return resolveStorageFile(context, BG_VIDEO_FILENAME);
+    }
+
+    public static File getBackgroundVideoThumbFile(Context context) {
+        return resolveStorageFile(context, BG_VIDEO_THUMB_FILENAME);
+    }
+
+    private static String sanitizeBgMediaMode(String m) {
+        if (BG_MEDIA_IMAGE.equals(m) || BG_MEDIA_GIF.equals(m) || BG_MEDIA_VIDEO.equals(m)) {
+            return m;
+        }
+        return BG_MEDIA_NONE;
     }
 
     public static void setKeyOverride(Context context, String keyToken, int fillColor,
@@ -442,6 +568,7 @@ public final class ScribeBoardStudioSettings {
             return false;
         }
         return config.oledBackground
+                || !BG_MEDIA_NONE.equals(config.bgMediaMode)
                 || !PRESET_STOCK.equals(config.preset)
                 || !config.overrides.isEmpty();
     }

@@ -10,6 +10,7 @@ package com.akshaykadam.pixelboard.extension.keyboard;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.net.Uri;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -208,7 +209,152 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         sections.add(new GboardPatchesSettingsContract.Section("Per-Key Color Studio", themeRows));
 
-        // 2. Custom Keycap Font (Built-in Minecraft + User File Import)
+        // 2. Keyboard Background (Image / Animated GIF / 5-Second Video)
+        List<GboardPatchesSettingsContract.Row> bgRows =
+                new ArrayList<GboardPatchesSettingsContract.Row>();
+
+        boolean hasBgMedia = !ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(cfg.bgMediaMode);
+        String activeBgLabel = bgMediaStatusLabel(cfg);
+
+        bgRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Set Background Image",
+                ScribeBoardStudioSettings.BG_MEDIA_IMAGE.equals(cfg.bgMediaMode)
+                        ? ("Active: " + activeBgLabel + " (works with per-key colors)")
+                        : "Pick any photo (.jpg / .png / .webp) for your keyboard background",
+                true,
+                () -> GboardPatchesSettingsContract.openDocumentUri(
+                        host,
+                        new String[] {"image/*"},
+                        uriStr -> {
+                            if (uriStr == null || ctx == null) return;
+                            String name = ScribeBoardBackgroundMediaRuntime.importBackgroundImage(
+                                    ctx, Uri.parse(uriStr));
+                            GboardPatchesSettingsContract.showMessage(
+                                    host,
+                                    name != null ? ("Applied background image: " + name)
+                                            : "Could not load that image. Try another .jpg or .png file.");
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        bgRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Set Animated GIF Background",
+                ScribeBoardStudioSettings.BG_MEDIA_GIF.equals(cfg.bgMediaMode)
+                        ? ("Active: " + activeBgLabel + " (auto-pauses when hidden/idle)")
+                        : "Pick any .gif or animated .webp (hardware-optimized for low battery)",
+                true,
+                () -> GboardPatchesSettingsContract.openDocumentUri(
+                        host,
+                        new String[] {"image/gif", "image/webp"},
+                        uriStr -> {
+                            if (uriStr == null || ctx == null) return;
+                            String name = ScribeBoardBackgroundMediaRuntime.importBackgroundGif(
+                                    ctx, Uri.parse(uriStr));
+                            GboardPatchesSettingsContract.showMessage(
+                                    host,
+                                    name != null ? ("Applied animated GIF: " + name)
+                                            : "Invalid GIF file (or larger than 25 MB). Please pick a .gif file.");
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        bgRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Set 5-Second Video Background",
+                ScribeBoardStudioSettings.BG_MEDIA_VIDEO.equals(cfg.bgMediaMode)
+                        ? ("Active: " + activeBgLabel + " (muted 5s loop, pauses when closed)")
+                        : "Pick any .mp4 / .webm clip (automatically loops first 5 seconds muted)",
+                true,
+                () -> GboardPatchesSettingsContract.openDocumentUri(
+                        host,
+                        new String[] {"video/*"},
+                        uriStr -> {
+                            if (uriStr == null || ctx == null) return;
+                            String name = ScribeBoardBackgroundMediaRuntime.importBackgroundVideo(
+                                    ctx, Uri.parse(uriStr));
+                            GboardPatchesSettingsContract.showMessage(
+                                    host,
+                                    name != null ? ("Applied 5s video background: " + name)
+                                            : "Could not import video (max 45 MB .mp4/.webm).");
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        bgRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Background Dim Overlay",
+                "Darkens the background media so key labels stay sharp and readable",
+                cfg.bgDimPercent + "%",
+                hasBgMedia,
+                () -> GboardPatchesSettingsContract.showChoiceDialog(
+                        host,
+                        "Background Dim Overlay",
+                        new String[] {
+                                "0% (Full Brightness)",
+                                "25% (Light Dim)",
+                                "45% (Balanced - Recommended)",
+                                "65% (Dark Dim)"
+                        },
+                        new String[] {"0", "25", "45", "65"},
+                        String.valueOf(cfg.bgDimPercent),
+                        null,
+                        null,
+                        val -> {
+                            try {
+                                ScribeBoardStudioSettings.setBackgroundDimPercent(ctx, Integer.parseInt(val));
+                            } catch (NumberFormatException ignored) {
+                            }
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        bgRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Key Transparency Over Media",
+                "Controls how much your image, GIF, or video shines through the keys",
+                keyOpacityLabel(cfg.bgKeyOpacityPercent),
+                hasBgMedia,
+                () -> GboardPatchesSettingsContract.showChoiceDialog(
+                        host,
+                        "Key Transparency Over Media",
+                        new String[] {
+                                "45% (Very Transparent)",
+                                "65% (Translucent - Recommended)",
+                                "85% (Subtle Tint)",
+                                "100% (Solid Keys)"
+                        },
+                        new String[] {"45", "65", "85", "100"},
+                        String.valueOf(cfg.bgKeyOpacityPercent),
+                        null,
+                        null,
+                        val -> {
+                            try {
+                                ScribeBoardStudioSettings.setBackgroundKeyOpacityPercent(ctx, Integer.parseInt(val));
+                            } catch (NumberFormatException ignored) {
+                            }
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
+        bgRows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "GIF & Video Smart Battery Saver",
+                "Pauses animation after 8s idle (resumes on tap) and freezes when Battery Saver is ON",
+                hasBgMedia,
+                cfg.bgBatterySaver,
+                checked -> {
+                    ScribeBoardStudioSettings.setBackgroundBatterySaver(ctx, checked);
+                    GboardPatchesSettingsContract.refresh(host);
+                }));
+
+        if (hasBgMedia) {
+            bgRows.add(new GboardPatchesSettingsContract.CommandRow(
+                    "Remove Background Media",
+                    "Restores Gboard's native Theme background immediately",
+                    true,
+                    () -> {
+                        ScribeBoardStudioSettings.clearBackgroundMedia(ctx);
+                        ScribeBoardBackgroundMediaRuntime.invalidateMediaCache();
+                        GboardPatchesSettingsContract.showMessage(host, "Background media removed.");
+                        GboardPatchesSettingsContract.refresh(host);
+                    }));
+        }
+
+        sections.add(new GboardPatchesSettingsContract.Section(
+                "Keyboard Background (Image / GIF / 5s Video)", bgRows));
+
+        // 3. Custom Keycap Font (Built-in Minecraft + User File Import)
         List<GboardPatchesSettingsContract.Row> fontRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
 
@@ -1150,7 +1296,21 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             }
         } catch (Throwable ignored) {
         }
-        return "1.4.4";
+        return "1.4.5";
+    }
+
+    private static String bgMediaStatusLabel(ScribeBoardStudioSettings.ConfigSnapshot cfg) {
+        if (cfg == null || ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(cfg.bgMediaMode)) {
+            return "None (Gboard Theme)";
+        }
+        return cfg.bgMediaName.isEmpty() ? cfg.bgMediaMode : cfg.bgMediaName;
+    }
+
+    private static String keyOpacityLabel(int pct) {
+        if (pct <= 50) return "Very Transparent (" + pct + "%)";
+        if (pct <= 75) return "Translucent (" + pct + "%)";
+        if (pct < 100) return "Subtle Tint (" + pct + "%)";
+        return "Solid Keys (100%)";
     }
 
     private static String fontScaleLabel(int pct) {

@@ -67,6 +67,8 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<View, View>());
     private static final Map<View, Drawable> originalKeyBackgrounds =
             Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
+    private static final Map<View, Integer> translucentStockKeys =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     private static final Map<TextView, ColorStateList> originalTextColors =
             Collections.synchronizedMap(new WeakHashMap<TextView, ColorStateList>());
     private static final Map<ImageView, ColorStateList> originalImageTints =
@@ -97,20 +99,13 @@ public final class ScribeBoardStudioRuntime {
             return;
         }
         try {
-            Context ctx = view.getContext();
-            ScribeBoardStudioSettings.ConfigSnapshot config = ScribeBoardStudioSettings.getConfig(ctx);
-            Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
-            if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null
-                    && styledKeyDrawables.isEmpty() && originalTypefaces.isEmpty()) {
-                return;
-            }
             view.post(() -> applyToKeyboardRoot(view.getRootView()));
         } catch (Throwable t) {
             Log.w(TAG, "onKeyboardView failed", t);
         }
     }
 
-    /** Applies OLED background, per-key colors, and optically-centered custom keycap font. */
+    /** Applies Background Media / OLED backdrop (or restores Gboard native theme), per-key colors, and custom font. */
     public static void applyToKeyboardRoot(View root) {
         if (root == null || !root.isAttachedToWindow()) {
             return;
@@ -119,14 +114,12 @@ public final class ScribeBoardStudioRuntime {
             Context ctx = root.getContext();
             ScribeBoardStudioSettings.ConfigSnapshot config = ScribeBoardStudioSettings.getConfig(ctx);
             Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
+            ScribeBoardBackgroundMediaRuntime.applyBackground(root, config);
             if (!ScribeBoardStudioSettings.hasAnyVisualStyling(config) && customFont == null) {
-                if (!styledKeyDrawables.isEmpty() || !originalTypefaces.isEmpty()) {
+                if (!styledKeyDrawables.isEmpty() || !originalTypefaces.isEmpty() || !translucentStockKeys.isEmpty()) {
                     walkAndStyle(root, config, null, false);
                 }
                 return;
-            }
-            if (config.enabled && config.oledBackground) {
-                applyOledBackdrop(root);
             }
             walkAndStyle(root, config, customFont, false);
         } catch (Throwable t) {
@@ -158,6 +151,9 @@ public final class ScribeBoardStudioRuntime {
     public static boolean onSoftKeyPressed(View key, boolean pressed) {
         if (key == null || !key.isAttachedToWindow() || key.getVisibility() != View.VISIBLE) {
             return false;
+        }
+        if (pressed) {
+            ScribeBoardBackgroundMediaRuntime.onUserActivity();
         }
         if (isHeaderOrNonTypingKey(key)) {
             return true;
@@ -541,12 +537,16 @@ public final class ScribeBoardStudioRuntime {
         }
         String token = resolveKeyToken(key);
         String category = categorizeKey(token, key);
+        boolean bgMediaActive = config.enabled
+                && !ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(config.bgMediaMode);
         ScribeBoardStudioSettings.KeyStyle style =
                 ScribeBoardStudioSettings.resolveKeyStyle(config, token, category);
         if (style == null) {
             restoreOriginalKeyIfStyled(key);
+            applyStockKeyOpacityForMedia(key, bgMediaActive, config.bgKeyOpacityPercent);
             return;
         }
+        clearStockKeyOpacity(key);
 
         ScribeKeyDrawable existingDrawable = styledKeyDrawables.get(key);
         Integer prevVer = styledKeyVersions.get(key);
@@ -613,13 +613,18 @@ public final class ScribeBoardStudioRuntime {
             clearDuplicateBackgrounds(key, bgTarget);
 
             ScribeKeyDrawable drawable;
+            int effectiveFill = style.fillColor;
+            if (bgMediaActive && config.bgKeyOpacityPercent < 100) {
+                int fillAlpha = Math.max(200, Math.round((config.bgKeyOpacityPercent / 100f) * 255f));
+                effectiveFill = (effectiveFill & 0x00FFFFFF) | (fillAlpha << 24);
+            }
             if (currentBg instanceof ScribeKeyDrawable) {
                 drawable = (ScribeKeyDrawable) currentBg;
-                drawable.updateStyle(style.fillEnabled, style.fillColor,
+                drawable.updateStyle(style.fillEnabled, effectiveFill,
                         style.borderEnabled, style.borderColor,
                         radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
             } else {
-                drawable = new ScribeKeyDrawable(style.fillEnabled, style.fillColor,
+                drawable = new ScribeKeyDrawable(style.fillEnabled, effectiveFill,
                         style.borderEnabled, style.borderColor,
                         radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
                 drawable.measuredFromStock = (bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4);
@@ -733,6 +738,42 @@ public final class ScribeBoardStudioRuntime {
         restoreForegroundColors(key);
         styledKeyVersions.remove(key);
         styledKeyTokens.remove(key);
+    }
+
+    private static void applyStockKeyOpacityForMedia(View key, boolean bgMediaActive, int opacityPercent) {
+        View target = findInnerBackgroundTarget(key);
+        if (target == null) {
+            target = key;
+        }
+        Drawable bg = target.getBackground();
+        if (bg == null || bg instanceof ScribeKeyDrawable) {
+            return;
+        }
+        if (!bgMediaActive || opacityPercent >= 100) {
+            clearStockKeyOpacity(key);
+            return;
+        }
+        int targetAlpha = Math.max(60, Math.min(255, Math.round((opacityPercent / 100f) * 255f)));
+        Integer prev = translucentStockKeys.get(target);
+        if (prev != null && prev.intValue() == targetAlpha) {
+            return;
+        }
+        Drawable mutated = bg.mutate();
+        mutated.setAlpha(targetAlpha);
+        translucentStockKeys.put(target, Integer.valueOf(targetAlpha));
+    }
+
+    private static void clearStockKeyOpacity(View key) {
+        View target = findInnerBackgroundTarget(key);
+        if (target == null) {
+            target = key;
+        }
+        if (translucentStockKeys.remove(target) != null) {
+            Drawable bg = target.getBackground();
+            if (bg != null && !(bg instanceof ScribeKeyDrawable)) {
+                bg.mutate().setAlpha(255);
+            }
+        }
     }
 
     private static void applyForegroundColors(View view, int primaryColor, int hintColor,
