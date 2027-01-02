@@ -126,4 +126,16 @@ public final class ScribeBoardStudioTest {
         assertEquals(0x66FFFFFF, keyA.borderColor);
         assertEquals(0xCCFFFFFF, keyA.textColor);
     }
+
+    @Test
+    public void headerBackButtonDetectsScreenshotAndClipboardSuggestionsOnly() {
+        assertTrue(ScribeBoardHeaderBackButtonRuntime.isClipboardSuggestionLabel(
+                "screenshot", "", false));
+        assertTrue(ScribeBoardHeaderBackButtonRuntime.isClipboardSuggestionLabel(
+                "hello world", "paste from clipboard", false));
+        assertTrue(ScribeBoardHeaderBackButtonRuntime.isClipboardSuggestionLabel(
+                "123456", "", true));
+        assertFalse(ScribeBoardHeaderBackButtonRuntime.isClipboardSuggestionLabel(
+                "hello", "", false));
+    }
 }
