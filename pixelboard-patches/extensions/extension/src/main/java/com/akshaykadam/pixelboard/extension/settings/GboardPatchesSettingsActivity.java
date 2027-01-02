@@ -222,6 +222,7 @@ public final class GboardPatchesSettingsActivity extends Activity
     private GboardPatchesSettingsContract.StringValueConsumer pendingDocumentTreeConsumer;
     private GboardPatchesSettingsContract.Feature lifecycleVisibleFeature;
     private boolean featureLifecycleEnabled;
+    private boolean updatePopupCheckedThisSession;
     private GboardPatchesSettingsContract.BooleanValueConsumer pendingPermissionConsumer;
     private volatile GboardPatchesSettingsContract.OfflineSpeechLanguages offlineSpeechLanguages =
             GboardPatchesSettingsContract.OfflineSpeechLanguages.loading();
@@ -290,6 +291,44 @@ public final class GboardPatchesSettingsActivity extends Activity
         featureLifecycleEnabled = true;
         applyOrchestration(settingsOrchestrator.accept(
                 GboardPatchesSettingsOrchestrator.Event.resume()));
+        maybeCheckAndShowLastWaveUpdatePopup();
+    }
+
+    private void maybeCheckAndShowLastWaveUpdatePopup() {
+        if (updatePopupCheckedThisSession || isFinishing()) {
+            return;
+        }
+        updatePopupCheckedThisSession = true;
+        try {
+            if (!PixelBoardUpdateManager.isAutoCheckEnabled(this)) {
+                return;
+            }
+            String installed = resolvePatchVersion();
+            PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
+            long lastCheck = PixelBoardUpdateManager.getLastCheckTime(this);
+            long thirtyMinutesMs = 30L * 60L * 1000L;
+            ReleaseInfo cached = mgr.getCachedReleaseInfo(this);
+            if (cached != null
+                    && cached.isNewerThan(installed)
+                    && !PixelBoardUpdateManager.isVersionSkipped(this, cached.getVersion())
+                    && (System.currentTimeMillis() - lastCheck) < thirtyMinutesMs) {
+                mgr.showLastWaveUpdateDialog(this, cached, installed, null);
+                return;
+            }
+            if ((System.currentTimeMillis() - lastCheck) < thirtyMinutesMs) {
+                return;
+            }
+            mgr.checkForUpdates(this, installed, (status, releaseInfo, msg) -> {
+                if (isFinishing()) return;
+                if (status == PixelBoardUpdateManager.Status.UPDATE_AVAILABLE
+                        && releaseInfo != null
+                        && !PixelBoardUpdateManager.isVersionSkipped(this, releaseInfo.getVersion())) {
+                    mgr.showLastWaveUpdateDialog(this, releaseInfo, installed, null);
+                }
+            });
+        } catch (Throwable throwable) {
+            Log.w(TAG, "Auto update popup check failed", throwable);
+        }
     }
 
     @Override
