@@ -25,7 +25,10 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.VibrationEffect;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Vibrator;
+import android.util.TypedValue;
 import android.text.TextPaint;
 import android.util.Log;
 import android.view.View;
@@ -70,6 +73,10 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<ImageView, ColorStateList>());
     private static final Map<TextView, Typeface> originalTypefaces =
             Collections.synchronizedMap(new WeakHashMap<TextView, Typeface>());
+    private static final Map<TextView, Float> originalTextSizes =
+            Collections.synchronizedMap(new WeakHashMap<TextView, Float>());
+    private static final Map<TextView, Boolean> originalFakeBold =
+            Collections.synchronizedMap(new WeakHashMap<TextView, Boolean>());
     private static final Map<View, ValueAnimator> activeGlowAnimators =
             Collections.synchronizedMap(new WeakHashMap<View, ValueAnimator>());
 
@@ -133,9 +140,11 @@ public final class ScribeBoardStudioRuntime {
             return;
         }
         try {
-            Typeface customFont = ScribeBoardStudioSettings.getCustomFont(popup.getContext());
+            Context ctx = popup.getContext();
+            ScribeBoardStudioSettings.ConfigSnapshot cfg = ScribeBoardStudioSettings.getConfig(ctx);
+            Typeface customFont = ScribeBoardStudioSettings.getCustomFont(ctx);
             float hintThresholdPx = 14.5f * popup.getResources().getDisplayMetrics().scaledDensity;
-            applyFontAndCenteringRecursively(popup, customFont, hintThresholdPx);
+            applyFontAndCenteringRecursively(popup, customFont, cfg.fontScalePercent, hintThresholdPx);
         } catch (Throwable ignored) {
         }
     }
@@ -234,6 +243,44 @@ public final class ScribeBoardStudioRuntime {
             return view.performHapticFeedback(feedbackConstant, 1 /* FLAG_IGNORE_GLOBAL_SETTING */);
         } catch (Throwable t) {
             return view.performHapticFeedback(feedbackConstant);
+        }
+    }
+
+    /**
+     * Plays a realistic ~0.8-second typing preview burst (4 quick keypress taps) using
+     * the exact haptic profile selected by the user in Settings.
+     */
+    public static void previewHapticStrength(View anchor, String strength) {
+        if (anchor == null) {
+            return;
+        }
+        Context ctx = anchor.getContext();
+        Handler handler = new Handler(Looper.getMainLooper());
+        long[] delaysMs = new long[] {0L, 180L, 360L, 540L};
+        for (long delay : delaysMs) {
+            handler.postDelayed(() -> triggerSingleHapticPulse(anchor, ctx, strength), delay);
+        }
+    }
+
+    private static void triggerSingleHapticPulse(View anchor, Context ctx, String strength) {
+        try {
+            if (!ScribeBoardStudioSettings.HAPTIC_DEFAULT.equals(strength)
+                    && Build.VERSION.SDK_INT >= 26 && ctx != null) {
+                Vibrator vibrator = getVibrator(ctx);
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    VibrationEffect effect = buildVibrationEffect(strength);
+                    if (effect != null) {
+                        vibrator.vibrate(effect);
+                        return;
+                    }
+                }
+            }
+            if (anchor != null) {
+                anchor.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.KEYBOARD_TAP,
+                        1 /* FLAG_IGNORE_GLOBAL_SETTING */);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -486,7 +533,7 @@ public final class ScribeBoardStudioRuntime {
     private static void styleSingleKey(View key, ScribeBoardStudioSettings.ConfigSnapshot config,
             Typeface customFont) {
         float hintThresholdPx = 14.5f * key.getResources().getDisplayMetrics().scaledDensity;
-        applyFontAndCenteringRecursively(key, customFont, hintThresholdPx);
+        applyFontAndCenteringRecursively(key, customFont, config.fontScalePercent, hintThresholdPx);
 
         if (!config.enabled) {
             restoreOriginalKeyIfStyled(key);
@@ -750,18 +797,42 @@ public final class ScribeBoardStudioRuntime {
      * dead-center regardless of the font's ascender/descender/lineGap metrics.
      */
     private static void applyFontAndCenteringRecursively(View view, Typeface customFont,
-            float hintThresholdPx) {
+            int fontScalePercent, float hintThresholdPx) {
         if (view instanceof TextView) {
             TextView tv = (TextView) view;
-            boolean isPrimary = tv.getTextSize() >= hintThresholdPx;
+            Float savedOrigSize = originalTextSizes.get(tv);
+            float baseSizePx = savedOrigSize != null ? savedOrigSize.floatValue() : tv.getTextSize();
+            boolean isPrimary = baseSizePx >= hintThresholdPx;
+
             if (customFont != null) {
                 if (!originalTypefaces.containsKey(tv)) {
                     originalTypefaces.put(tv, tv.getTypeface());
                 }
-                if (tv.getTypeface() != customFont) {
-                    tv.setTypeface(customFont);
+                if (!originalFakeBold.containsKey(tv)) {
+                    originalFakeBold.put(tv, Boolean.valueOf(tv.getPaint().isFakeBoldText()));
                 }
+                if (savedOrigSize == null && baseSizePx > 0f) {
+                    originalTextSizes.put(tv, Float.valueOf(baseSizePx));
+                }
+
+                // Strip Gboard's synthetic BOLD / fakeBoldText so custom fonts never render thick or chunky
+                if (tv.getPaint().isFakeBoldText()) {
+                    tv.getPaint().setFakeBoldText(false);
+                }
+                if (tv.getTypeface() != customFont || (tv.getTypeface() != null && tv.getTypeface().isBold())) {
+                    tv.setTypeface(customFont, Typeface.NORMAL);
+                }
+
                 if (isPrimary) {
+                    // Apply slim custom font scale (e.g. 82%) to single-char alphabet & number keycaps
+                    // so thick pixel/display fonts stay crisp and never look oversized
+                    CharSequence cs = tv.getText();
+                    boolean isShortKeyLabel = (cs != null && cs.length() <= 2);
+                    float targetScale = isShortKeyLabel ? (fontScalePercent / 100f) : 1.0f;
+                    float targetSizePx = baseSizePx * targetScale;
+                    if (Math.abs(tv.getTextSize() - targetSizePx) > 0.5f) {
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetSizePx);
+                    }
                     if (tv.getIncludeFontPadding()) {
                         tv.setIncludeFontPadding(false);
                     }
@@ -774,10 +845,18 @@ public final class ScribeBoardStudioRuntime {
                     }
                 }
             } else {
-                // Restoring default Gboard font cleanly resets typeface and translation
+                // Restoring default Gboard font cleanly resets typeface, fakeBold, textSize & translation
                 if (originalTypefaces.containsKey(tv)) {
                     Typeface orig = originalTypefaces.remove(tv);
+                    Boolean origBold = originalFakeBold.remove(tv);
+                    Float origSize = originalTextSizes.remove(tv);
+                    if (origBold != null) {
+                        tv.getPaint().setFakeBoldText(origBold.booleanValue());
+                    }
                     tv.setTypeface(orig);
+                    if (origSize != null && Math.abs(tv.getTextSize() - origSize.floatValue()) > 0.5f) {
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, origSize.floatValue());
+                    }
                     if (isPrimary) {
                         if (!tv.getIncludeFontPadding()) {
                             tv.setIncludeFontPadding(true);
@@ -792,7 +871,7 @@ public final class ScribeBoardStudioRuntime {
         if (view instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) view;
             for (int i = 0; i < g.getChildCount(); i++) {
-                applyFontAndCenteringRecursively(g.getChildAt(i), customFont, hintThresholdPx);
+                applyFontAndCenteringRecursively(g.getChildAt(i), customFont, fontScalePercent, hintThresholdPx);
             }
         }
     }

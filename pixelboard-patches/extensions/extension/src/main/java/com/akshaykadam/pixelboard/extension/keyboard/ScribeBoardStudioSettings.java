@@ -48,6 +48,8 @@ public final class ScribeBoardStudioSettings {
     public static final String PREF_PER_KEY_JSON = "scribe_per_key_json";
     public static final String PREF_CUSTOM_FONT_NAME = "scribe_custom_font_name";
     public static final String PREF_FONT_MODE = "scribe_font_mode";
+    public static final String PREF_FONT_SCALE_PERCENT = "scribe_font_scale_percent";
+    public static final int DEFAULT_FONT_SCALE_PERCENT = 82;
     private static final String PREF_CLEAN_BASE_MIGRATED = "scribe_clean_base_v3";
 
     public static final String FONT_MODE_DEFAULT = "default";
@@ -115,6 +117,7 @@ public final class ScribeBoardStudioSettings {
         public final String hapticStrength;
         public final String fontMode;
         public final String customFontName;
+        public final int fontScalePercent;
         public final Map<String, KeyStyle> overrides;
 
         ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
@@ -130,6 +133,15 @@ public final class ScribeBoardStudioSettings {
         ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
                 int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
                 String fontMode, String customFontName, Map<String, KeyStyle> overrides) {
+            this(version, enabled, preset, oledBackground, keyRadiusDp, keyBorderDp,
+                    animStyle, hapticStrength, fontMode, customFontName,
+                    DEFAULT_FONT_SCALE_PERCENT, overrides);
+        }
+
+        ConfigSnapshot(int version, boolean enabled, String preset, boolean oledBackground,
+                int keyRadiusDp, int keyBorderDp, String animStyle, String hapticStrength,
+                String fontMode, String customFontName, int fontScalePercent,
+                Map<String, KeyStyle> overrides) {
             this.version = version;
             this.enabled = enabled;
             this.preset = preset;
@@ -140,6 +152,7 @@ public final class ScribeBoardStudioSettings {
             this.hapticStrength = hapticStrength;
             this.fontMode = sanitizeFontMode(fontMode);
             this.customFontName = customFontName != null ? customFontName : "";
+            this.fontScalePercent = clamp(fontScalePercent, 65, 110);
             this.overrides = overrides;
         }
     }
@@ -227,6 +240,9 @@ public final class ScribeBoardStudioSettings {
             activeFontDisplay = "";
         }
 
+        int fontScale = prefs != null
+                ? prefs.getInt(PREF_FONT_SCALE_PERCENT, DEFAULT_FONT_SCALE_PERCENT)
+                : DEFAULT_FONT_SCALE_PERCENT;
         String rawJson = prefs != null ? prefs.getString(PREF_PER_KEY_JSON, "{}") : "{}";
         Map<String, KeyStyle> overrides = parseOverrides(rawJson);
 
@@ -241,6 +257,7 @@ public final class ScribeBoardStudioSettings {
                 sanitizeHaptic(haptic),
                 fontMode,
                 activeFontDisplay,
+                clamp(fontScale, 65, 110),
                 Collections.unmodifiableMap(overrides));
         cachedSnapshot = snap;
         return snap;
@@ -307,6 +324,14 @@ public final class ScribeBoardStudioSettings {
         SharedPreferences prefs = preferences(context);
         if (prefs != null) {
             prefs.edit().putString(PREF_HAPTIC_STRENGTH, sanitizeHaptic(strength)).apply();
+            invalidateCache();
+        }
+    }
+
+    public static void setFontScalePercent(Context context, int percent) {
+        SharedPreferences prefs = preferences(context);
+        if (prefs != null) {
+            prefs.edit().putInt(PREF_FONT_SCALE_PERCENT, clamp(percent, 65, 110)).apply();
             invalidateCache();
         }
     }

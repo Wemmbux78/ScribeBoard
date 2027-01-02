@@ -8,6 +8,7 @@
  */
 package com.akshaykadam.pixelboard.extension.keyboard;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Canvas;
@@ -35,7 +36,9 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.akshaykadam.pixelboard.extension.BuildConfig;
 import com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettingsContract;
+import com.akshaykadam.pixelboard.extension.updater.PixelBoardUpdateManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -217,6 +220,32 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 true,
                 () -> showFontModeDialog(host, ctx, cfg)));
 
+        fontRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Custom Font Size (Slimness)",
+                "Keeps Minecraft & custom fonts sleek and crisp instead of overly bold",
+                fontScaleLabel(cfg.fontScalePercent),
+                !ScribeBoardStudioSettings.FONT_MODE_DEFAULT.equals(cfg.fontMode),
+                () -> GboardPatchesSettingsContract.showChoiceDialog(
+                        host,
+                        "Custom Font Size (Slimness)",
+                        new String[] {
+                                "Compact (75%)",
+                                "Slim & Crisp (82% - Recommended)",
+                                "Medium (90%)",
+                                "Full Size (100%)"
+                        },
+                        new String[] {"75", "82", "90", "100"},
+                        String.valueOf(cfg.fontScalePercent),
+                        null,
+                        null,
+                        val -> {
+                            try {
+                                ScribeBoardStudioSettings.setFontScalePercent(ctx, Integer.parseInt(val));
+                            } catch (NumberFormatException ignored) {
+                            }
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+
         String importedLabel = ctx != null ? ScribeBoardStudioSettings.getImportedFontLabel(ctx) : "";
         String importSummary = importedLabel.isEmpty()
                 ? "Pick any .ttf or .otf font file from your phone storage"
@@ -286,39 +315,21 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         motionRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 "Keypress Haptic Feel",
-                "Tactile vibration feedback on every keypress",
+                "Tap any option to feel a live vibration preview before saving",
                 hapticLabel(cfg.hapticStrength),
                 true,
-                () -> GboardPatchesSettingsContract.showChoiceDialog(
-                        host,
-                        "Keypress Haptic Feel",
-                        new String[] {
-                                "Gboard Default (Native)",
-                                "Light Tap",
-                                "Crisp Click",
-                                "Mechanical Thock",
-                                "Strong Tactile"
-                        },
-                        new String[] {
-                                ScribeBoardStudioSettings.HAPTIC_DEFAULT,
-                                ScribeBoardStudioSettings.HAPTIC_LIGHT,
-                                ScribeBoardStudioSettings.HAPTIC_CRISP,
-                                ScribeBoardStudioSettings.HAPTIC_MECHANICAL,
-                                ScribeBoardStudioSettings.HAPTIC_STRONG
-                        },
-                        cfg.hapticStrength,
-                        null,
-                        null,
-                        val -> {
-                            ScribeBoardStudioSettings.setHapticStrength(ctx, val);
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
+                () -> openHapticPreviewDialog(host)));
 
         sections.add(new GboardPatchesSettingsContract.Section("120Hz Motion & Haptics", motionRows));
 
-        // 4. Reset Controls
+        // 4. Updates & Reset
         List<GboardPatchesSettingsContract.Row> resetRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
+        resetRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Check for ScribeBoard Updates",
+                "Installed: v" + resolveCurrentVersion() + " • Checks GitHub Releases for in-app update",
+                true,
+                () -> checkAndShowUpdatePopup(host)));
         resetRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Reset All Per-Key Color Overrides",
                 "Clears all custom key & group colors back to the active preset",
@@ -328,7 +339,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     GboardPatchesSettingsContract.showMessage(host, "All custom key colors reset.");
                     GboardPatchesSettingsContract.refresh(host);
                 }));
-        sections.add(new GboardPatchesSettingsContract.Section("Reset", resetRows));
+        sections.add(new GboardPatchesSettingsContract.Section("Updates & Reset", resetRows));
 
         return new GboardPatchesSettingsContract.Screen(
                 "ScribeBoard Studio",
@@ -988,6 +999,165 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             }
             return super.onTouchEvent(event);
         }
+    }
+
+    private void openHapticPreviewDialog(GboardPatchesSettingsContract.FeatureHost host) {
+        GboardPatchesSettingsContract.showManagedDialog(host, onDismiss -> {
+            Context ctx = host != null ? host.getContext() : null;
+            if (ctx == null) {
+                return false;
+            }
+            ScribeBoardStudioSettings.ConfigSnapshot cfg = ScribeBoardStudioSettings.getConfig(ctx);
+            final String[] values = new String[] {
+                    ScribeBoardStudioSettings.HAPTIC_DEFAULT,
+                    ScribeBoardStudioSettings.HAPTIC_LIGHT,
+                    ScribeBoardStudioSettings.HAPTIC_CRISP,
+                    ScribeBoardStudioSettings.HAPTIC_MECHANICAL,
+                    ScribeBoardStudioSettings.HAPTIC_STRONG
+            };
+            final String[] titles = new String[] {
+                    "Gboard Default (Native)",
+                    "Light Tap",
+                    "Crisp Click",
+                    "Mechanical Thock",
+                    "Strong Tactile"
+            };
+            final String[] descs = new String[] {
+                    "Uses standard Google Keyboard vibration",
+                    "Gentle 8ms micro-tap",
+                    "Sharp system click feel",
+                    "Firm 16ms mechanical key bump",
+                    "Heavy tactile punch"
+            };
+            final String[] selected = new String[] {cfg.hapticStrength};
+
+            LinearLayout root = new LinearLayout(ctx);
+            root.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(ctx, 14);
+            root.setPadding(pad, dp(ctx, 8), pad, dp(ctx, 8));
+
+            TextView hint = new TextView(ctx);
+            hint.setText("Tap any option to feel a live typing preview:");
+            hint.setTextColor(0xFFAAAAAA);
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            hint.setPadding(dp(ctx, 4), 0, dp(ctx, 4), dp(ctx, 10));
+            root.addView(hint);
+
+            final LinearLayout[] cards = new LinearLayout[values.length];
+            final TextView[] badges = new TextView[values.length];
+
+            Runnable updateSelectionVisuals = () -> {
+                for (int i = 0; i < values.length; i++) {
+                    boolean active = values[i].equals(selected[0]);
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setCornerRadius(dp(ctx, 14));
+                    bg.setColor(active ? 0xFF1E293B : 0xFF181A1F);
+                    bg.setStroke(dp(ctx, active ? 2 : 1), active ? 0xFF60A5FA : 0xFF33363F);
+                    cards[i].setBackground(bg);
+                    badges[i].setText(active ? "●" : "○");
+                    badges[i].setTextColor(active ? 0xFF60A5FA : 0xFF777777);
+                }
+            };
+
+            for (int i = 0; i < values.length; i++) {
+                final int idx = i;
+                LinearLayout card = new LinearLayout(ctx);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                int cp = dp(ctx, 12);
+                card.setPadding(cp, dp(ctx, 10), cp, dp(ctx, 10));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.bottomMargin = dp(ctx, 8);
+                card.setLayoutParams(clp);
+
+                TextView radio = new TextView(ctx);
+                radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
+                radio.setPadding(0, 0, dp(ctx, 12), 0);
+                badges[i] = radio;
+                card.addView(radio);
+
+                LinearLayout col = new LinearLayout(ctx);
+                col.setOrientation(LinearLayout.VERTICAL);
+                TextView t = new TextView(ctx);
+                t.setText(titles[i]);
+                t.setTextColor(Color.WHITE);
+                t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                t.setTypeface(Typeface.DEFAULT_BOLD);
+                col.addView(t);
+
+                TextView s = new TextView(ctx);
+                s.setText(descs[i]);
+                s.setTextColor(0xFF9CA3AF);
+                s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                col.addView(s);
+                card.addView(col);
+
+                card.setOnClickListener(v -> {
+                    selected[0] = values[idx];
+                    updateSelectionVisuals.run();
+                    ScribeBoardStudioRuntime.previewHapticStrength(v, values[idx]);
+                });
+
+                cards[i] = card;
+                root.addView(card);
+            }
+
+            updateSelectionVisuals.run();
+
+            AlertDialog dialog = new AlertDialog.Builder(ctx)
+                    .setTitle("Keypress Haptic Feel")
+                    .setView(root)
+                    .setPositiveButton("Save", (d, w) -> {
+                        ScribeBoardStudioSettings.setHapticStrength(ctx, selected[0]);
+                        GboardPatchesSettingsContract.refresh(host);
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .create();
+            dialog.setOnDismissListener(d -> {
+                if (onDismiss != null) onDismiss.run();
+            });
+            dialog.show();
+            return true;
+        });
+    }
+
+    private void checkAndShowUpdatePopup(GboardPatchesSettingsContract.FeatureHost host) {
+        Context ctx = host != null ? host.getContext() : null;
+        if (ctx == null) return;
+        GboardPatchesSettingsContract.showMessage(host, "Checking GitHub for ScribeBoard updates...");
+        String installed = resolveCurrentVersion();
+        PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
+        mgr.checkForUpdates(ctx, installed, (status, releaseInfo, error) -> {
+            if (status == PixelBoardUpdateManager.Status.UPDATE_AVAILABLE && releaseInfo != null) {
+                if (ctx instanceof Activity activity && !activity.isFinishing()) {
+                    mgr.showLastWaveUpdateDialog(activity, releaseInfo, installed, null);
+                } else {
+                    GboardPatchesSettingsContract.showMessage(host, "Update v" + releaseInfo.getVersion() + " is available!");
+                }
+            } else if (status == PixelBoardUpdateManager.Status.UP_TO_DATE) {
+                GboardPatchesSettingsContract.showMessage(host, "You are already on the latest ScribeBoard (v" + installed + ").");
+            } else if (status == PixelBoardUpdateManager.Status.ERROR) {
+                GboardPatchesSettingsContract.showMessage(host, "Could not check updates: " + (error != null ? error : "Network error"));
+            }
+        });
+    }
+
+    private static String resolveCurrentVersion() {
+        try {
+            if (BuildConfig.PATCH_VERSION != null && !BuildConfig.PATCH_VERSION.trim().isEmpty()) {
+                return BuildConfig.PATCH_VERSION.trim();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "1.4.4";
+    }
+
+    private static String fontScaleLabel(int pct) {
+        if (pct <= 77) return "Compact (" + pct + "%)";
+        if (pct <= 86) return "Slim & Crisp (" + pct + "%)";
+        if (pct <= 94) return "Medium (" + pct + "%)";
+        return "Full Size (" + pct + "%)";
     }
 
     private static String prettyKeyLabel(String token) {
