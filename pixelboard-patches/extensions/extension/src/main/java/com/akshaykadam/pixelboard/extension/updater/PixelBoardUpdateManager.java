@@ -35,6 +35,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.akshaykadam.pixelboard.extension.R;
@@ -120,6 +121,8 @@ public final class PixelBoardUpdateManager {
     private BroadcastReceiver downloadReceiver;
     private volatile int downloadProgressPercent = -1;
     private volatile long downloadedBytes = 0L;
+    private final CopyOnWriteArraySet<Runnable> stateListeners = new CopyOnWriteArraySet<Runnable>();
+    private static volatile String lastAutoPromptedVersion = "";
     private volatile long totalBytes = 0L;
 
     private PixelBoardUpdateManager() {
@@ -210,6 +213,51 @@ public final class PixelBoardUpdateManager {
     public static boolean isVersionSkipped(Context context, String version) {
         String clean = ReleaseInfo.cleanVersion(version);
         return !clean.isEmpty() && clean.equals(getSkippedVersion(context));
+    }
+
+    public void addStateListener(Runnable listener) {
+        if (listener != null) {
+            stateListeners.add(listener);
+        }
+    }
+
+    public void removeStateListener(Runnable listener) {
+        if (listener != null) {
+            stateListeners.remove(listener);
+        }
+    }
+
+    private void notifyStateListeners(Runnable primaryCallback) {
+        postToMain(() -> {
+            if (primaryCallback != null) {
+                try {
+                    primaryCallback.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            for (Runnable listener : stateListeners) {
+                try {
+                    listener.run();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    public static boolean hasAutoPromptedForVersion(String version) {
+        String clean = ReleaseInfo.cleanVersion(version);
+        return !clean.isEmpty() && clean.equals(lastAutoPromptedVersion);
+    }
+
+    public static void markAutoPromptedForVersion(String version) {
+        String clean = ReleaseInfo.cleanVersion(version);
+        if (!clean.isEmpty()) {
+            lastAutoPromptedVersion = clean;
+        }
+    }
+
+    public boolean isDownloadActiveOrReady() {
+        return currentStatus == Status.DOWNLOADING || currentStatus == Status.DOWNLOAD_COMPLETED;
     }
 
     public static long getLastCheckTime(Context context) {
@@ -432,9 +480,7 @@ public final class PixelBoardUpdateManager {
                     GboardSettingsText.format(
                             activity, R.string.gboard_patches_update_toast_downloading, releaseInfo.getVersion()),
                     Toast.LENGTH_SHORT).show();
-            if (onStateChanged != null) {
-                onStateChanged.run();
-            }
+            notifyStateListeners(onStateChanged);
 
             Context appContext = activity.getApplicationContext();
             AtomicBoolean installTriggered = new AtomicBoolean(false);
@@ -489,18 +535,14 @@ public final class PixelBoardUpdateManager {
                             Uri apkUri = downloadManager.getUriForDownloadedFile(targetDownloadId);
                             currentStatus = Status.DOWNLOAD_COMPLETED;
                             lastDownloadedApkUri = apkUri;
-                            if (onStateChanged != null) {
-                                postToMain(onStateChanged);
-                            }
+                            notifyStateListeners(onStateChanged);
                             if (apkUri != null && installTriggered.compareAndSet(false, true)) {
                                 promptInstallApk(context, apkUri);
                             }
                         } else if (status == DownloadManager.STATUS_FAILED) {
                             currentStatus = Status.ERROR;
                             lastErrorMessage = "Download failed";
-                            if (onStateChanged != null) {
-                                postToMain(onStateChanged);
-                            }
+                            notifyStateListeners(onStateChanged);
                         }
                     }
                 } catch (Throwable t) {
@@ -570,9 +612,7 @@ public final class PixelBoardUpdateManager {
                             Uri apkUri = downloadManager.getUriForDownloadedFile(targetDownloadId);
                             currentStatus = Status.DOWNLOAD_COMPLETED;
                             lastDownloadedApkUri = apkUri;
-                            if (onStateChanged != null) {
-                                onStateChanged.run();
-                            }
+                            notifyStateListeners(onStateChanged);
                             if (apkUri != null && installTriggered.compareAndSet(false, true)) {
                                 promptInstallApk(appContext, apkUri);
                             }
@@ -580,13 +620,11 @@ public final class PixelBoardUpdateManager {
                         } else if (dmStatus == DownloadManager.STATUS_FAILED) {
                             currentStatus = Status.ERROR;
                             lastErrorMessage = "Download failed";
-                            if (onStateChanged != null) {
-                                onStateChanged.run();
-                            }
+                            notifyStateListeners(onStateChanged);
                             return;
                         }
-                        if (changed && onStateChanged != null) {
-                            onStateChanged.run();
+                        if (changed) {
+                            notifyStateListeners(onStateChanged);
                         }
                     }
                 } catch (Throwable ignored) {
@@ -673,9 +711,23 @@ public final class PixelBoardUpdateManager {
      */
     public void showLastWaveUpdateDialog(Activity activity, ReleaseInfo releaseInfo,
             String installedVersion, Runnable onDismissCallback) {
+        showLastWaveUpdateDialog(activity, releaseInfo, installedVersion, null, onDismissCallback);
+    }
+
+    public void showLastWaveUpdateDialog(Activity activity, ReleaseInfo releaseInfo,
+            String installedVersion, Runnable onDownloadStarted, Runnable onDismissCallback) {
         if (activity == null || activity.isFinishing() || releaseInfo == null) {
             return;
         }
+        // Never show the popup while a download is already running!
+        if (currentStatus == Status.DOWNLOADING) {
+            if (onDownloadStarted != null) {
+                onDownloadStarted.run();
+            }
+            return;
+        }
+        markAutoPromptedForVersion(releaseInfo.getVersion());
+
         float d = activity.getResources().getDisplayMetrics().density;
 
         LinearLayout root = new LinearLayout(activity);
@@ -701,8 +753,8 @@ public final class PixelBoardUpdateManager {
 
         String size = releaseInfo.getFormattedFileSize();
         String metaText = "v" + ReleaseInfo.cleanVersion(installedVersion)
-                + "  →  v" + releaseInfo.getVersion()
-                + (size.isEmpty() ? "" : ("  •  " + size));
+                + "  \u2192  v" + releaseInfo.getVersion()
+                + (size.isEmpty() ? "" : ("  \u2022  " + size));
         TextView meta = new TextView(activity);
         meta.setText(metaText);
         meta.setTextColor(0xFF9CA3AF);
@@ -710,7 +762,6 @@ public final class PixelBoardUpdateManager {
         meta.setPadding(0, 0, 0, Math.round(12f * d));
         root.addView(meta);
 
-        // Scrollable What's New box
         List<String> highlights = releaseInfo.getChangelogHighlights();
         if (!highlights.isEmpty()) {
             ScrollView notesScroll = new ScrollView(activity);
@@ -730,7 +781,7 @@ public final class PixelBoardUpdateManager {
 
             for (String item : highlights) {
                 TextView line = new TextView(activity);
-                line.setText("• " + item);
+                line.setText("\u2022 " + item);
                 line.setTextColor(0xFFE5E7EB);
                 line.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
                 line.setPadding(0, Math.round(3f * d), 0, Math.round(3f * d));
@@ -740,9 +791,9 @@ public final class PixelBoardUpdateManager {
             root.addView(notesScroll);
         }
 
-        // Big centered primary "Install" button (LastWave style)
         final TextView installBtn = new TextView(activity);
-        installBtn.setText("Install Update");
+        installBtn.setText(currentStatus == Status.DOWNLOAD_COMPLETED && lastDownloadedApkUri != null
+                ? "Tap to Update" : "Install Update");
         installBtn.setTextColor(Color.WHITE);
         installBtn.setGravity(Gravity.CENTER);
         installBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
@@ -757,7 +808,6 @@ public final class PixelBoardUpdateManager {
         installBtn.setLayoutParams(btnLp);
         root.addView(installBtn);
 
-        // Two options below: [ Install from GitHub ]  [ Skip this version ]
         LinearLayout secondaryRow = new LinearLayout(activity);
         secondaryRow.setOrientation(LinearLayout.HORIZONTAL);
         secondaryRow.setGravity(Gravity.CENTER);
@@ -797,26 +847,28 @@ public final class PixelBoardUpdateManager {
                 .setView(root)
                 .setCancelable(true)
                 .create();
+        // Accidental taps outside the dialog will NEVER close it (only Back, Skip, GitHub, or Install)
+        dialog.setCanceledOnTouchOutside(false);
 
         installBtn.setOnClickListener(v -> {
             if (currentStatus == Status.DOWNLOADING) {
+                dialog.dismiss();
+                if (onDownloadStarted != null) onDownloadStarted.run();
                 return;
             }
             if (currentStatus == Status.DOWNLOAD_COMPLETED && lastDownloadedApkUri != null) {
+                dialog.dismiss();
                 promptInstallApk(activity, lastDownloadedApkUri);
                 return;
             }
-            downloadAndInstall(activity, releaseInfo, () -> {
-                if (activity.isFinishing()) return;
-                if (currentStatus == Status.DOWNLOADING) {
-                    int pct = getDownloadProgressPercent();
-                    installBtn.setText(pct >= 0 ? ("Downloading... " + pct + "%") : "Downloading...");
-                } else if (currentStatus == Status.DOWNLOAD_COMPLETED) {
-                    installBtn.setText("Tap to Update");
-                } else if (currentStatus == Status.ERROR) {
-                    installBtn.setText("Retry Install");
+            downloadAndInstall(activity, releaseInfo, null);
+            if (currentStatus == Status.DOWNLOADING) {
+                // Close popup immediately & hand off cleanly to live-updating upper Updates bar!
+                dialog.dismiss();
+                if (onDownloadStarted != null) {
+                    onDownloadStarted.run();
                 }
-            });
+            }
         });
 
         githubBtn.setOnClickListener(v -> {
