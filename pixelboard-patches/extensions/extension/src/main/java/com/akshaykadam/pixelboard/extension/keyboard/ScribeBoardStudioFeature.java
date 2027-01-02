@@ -38,6 +38,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.akshaykadam.pixelboard.extension.BuildConfig;
+import com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettingsActivity;
 import com.akshaykadam.pixelboard.extension.settings.GboardPatchesSettingsContract;
 import com.akshaykadam.pixelboard.extension.updater.PixelBoardUpdateManager;
 
@@ -1511,13 +1512,26 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
     private void checkAndShowUpdatePopup(GboardPatchesSettingsContract.FeatureHost host) {
         Context ctx = host != null ? host.getContext() : null;
         if (ctx == null) return;
+        PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
+        if (mgr.getCurrentStatus() == PixelBoardUpdateManager.Status.DOWNLOADING) {
+            if (ctx instanceof GboardPatchesSettingsActivity settingsAct) {
+                settingsAct.openUpdatesScreenForLiveProgress();
+            } else {
+                int pct = mgr.getDownloadProgressPercent();
+                GboardPatchesSettingsContract.showMessage(
+                        host, pct >= 0 ? ("Downloading update... " + pct + "%") : "Update download in progress...");
+            }
+            return;
+        }
         GboardPatchesSettingsContract.showMessage(host, "Checking GitHub for ScribeBoard updates...");
         String installed = resolveCurrentVersion();
-        PixelBoardUpdateManager mgr = PixelBoardUpdateManager.getInstance();
         mgr.checkForUpdates(ctx, installed, (status, releaseInfo, error) -> {
             if (status == PixelBoardUpdateManager.Status.UPDATE_AVAILABLE && releaseInfo != null) {
                 if (ctx instanceof Activity activity && !activity.isFinishing()) {
-                    mgr.showLastWaveUpdateDialog(activity, releaseInfo, installed, null);
+                    Runnable onStart = (activity instanceof GboardPatchesSettingsActivity settingsAct)
+                            ? settingsAct::openUpdatesScreenForLiveProgress
+                            : null;
+                    mgr.showLastWaveUpdateDialog(activity, releaseInfo, installed, onStart, null);
                 } else {
                     GboardPatchesSettingsContract.showMessage(host, "Update v" + releaseInfo.getVersion() + " is available!");
                 }
@@ -1536,7 +1550,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             }
         } catch (Throwable ignored) {
         }
-        return "1.4.6";
+        return "1.4.7";
     }
 
     private static String bgMediaStatusLabel(ScribeBoardStudioSettings.ConfigSnapshot cfg) {

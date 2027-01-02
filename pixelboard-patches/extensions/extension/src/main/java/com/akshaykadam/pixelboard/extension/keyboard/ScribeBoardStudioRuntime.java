@@ -81,6 +81,11 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<TextView, Boolean>());
     private static final Map<View, Boolean> layoutListenerAttached =
             Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Map<View, Map<View, Drawable>> originalInnerBackgrounds =
+            Collections.synchronizedMap(new WeakHashMap<View, Map<View, Drawable>>());
+    private static final Map<Long, Float> measuredBaselineCache =
+            Collections.synchronizedMap(new HashMap<Long, Float>());
+    private static volatile Typeface cachedBaselineFont;
     private static final Map<View, ValueAnimator> activeGlowAnimators =
             Collections.synchronizedMap(new WeakHashMap<View, ValueAnimator>());
 
@@ -513,17 +518,39 @@ public final class ScribeBoardStudioRuntime {
         return best;
     }
 
-    private static void clearDuplicateBackgrounds(View current, View keepTarget) {
+    private static boolean isFullHeightBottomKey(String token) {
+        return "?123".equals(token) || "abc".equals(token) || "=\\<".equals(token)
+                || "space".equals(token) || "enter".equals(token)
+                || ".".equals(token) || ",".equals(token)
+                || "globe".equals(token) || "emoji".equals(token);
+    }
+
+    private static void clearDuplicateBackgrounds(View keyRoot, View keepTarget) {
+        clearDuplicateBackgroundsWalk(keyRoot, keyRoot, keepTarget);
+    }
+
+    private static void clearDuplicateBackgroundsWalk(View keyRoot, View current, View keepTarget) {
         if (current == null || current instanceof TextView || current instanceof ImageView) {
             return;
         }
         if (current != keepTarget && current.getBackground() != null) {
+            Drawable oldBg = current.getBackground();
+            if (!(oldBg instanceof ScribeKeyDrawable)) {
+                Map<View, Drawable> saved = originalInnerBackgrounds.get(keyRoot);
+                if (saved == null) {
+                    saved = new WeakHashMap<View, Drawable>();
+                    originalInnerBackgrounds.put(keyRoot, saved);
+                }
+                if (!saved.containsKey(current)) {
+                    saved.put(current, oldBg);
+                }
+            }
             current.setBackground(null);
         }
         if (current instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) current;
             for (int i = 0; i < g.getChildCount(); i++) {
-                clearDuplicateBackgrounds(g.getChildAt(i), keepTarget);
+                clearDuplicateBackgroundsWalk(keyRoot, g.getChildAt(i), keepTarget);
             }
         }
     }
@@ -549,8 +576,12 @@ public final class ScribeBoardStudioRuntime {
             });
         }
 
-        View bgTarget = findInnerBackgroundTarget(key);
-        boolean isInnerChild = (bgTarget != null);
+        String token = resolveKeyToken(key);
+        String category = categorizeKey(token, key);
+        boolean forceFullHeightBottomKey = isFullHeightBottomKey(token);
+
+        View bgTarget = forceFullHeightBottomKey ? key : findInnerBackgroundTarget(key);
+        boolean isInnerChild = (!forceFullHeightBottomKey && bgTarget != null);
         if (bgTarget == null) {
             bgTarget = key;
         }
@@ -560,8 +591,6 @@ public final class ScribeBoardStudioRuntime {
             restoreOriginalKeyIfStyled(key);
             clearStockKeyOpacity(key);
         } else {
-            String token = resolveKeyToken(key);
-            String category = categorizeKey(token, key);
             boolean bgMediaActive = !ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(config.bgMediaMode);
             ScribeBoardStudioSettings.KeyStyle style =
                     ScribeBoardStudioSettings.resolveKeyStyle(config, token, category);
@@ -601,7 +630,14 @@ public final class ScribeBoardStudioRuntime {
                         int insetL, insetT, insetR, insetB;
                         boolean measured = false;
                         Drawable currentBg = bgTarget.getBackground();
-                        if (currentBg instanceof ScribeKeyDrawable) {
+                        if (forceFullHeightBottomKey) {
+                            // Exact same full-row height & margins as '.' and ',' keys
+                            insetL = Math.round(2.2f * density);
+                            insetT = Math.round(2.4f * density);
+                            insetR = Math.round(2.2f * density);
+                            insetB = Math.round(2.4f * density);
+                            measured = true;
+                        } else if (currentBg instanceof ScribeKeyDrawable) {
                             ScribeKeyDrawable prev = (ScribeKeyDrawable) currentBg;
                             if (!prev.measuredFromStock && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4
                                     && prev.stockFallback != null) {
@@ -774,9 +810,18 @@ public final class ScribeBoardStudioRuntime {
         ScribeKeyDrawable prev = styledKeyDrawables.remove(key);
         View target = styledKeyTargets.remove(key);
         Drawable orig = originalKeyBackgrounds.remove(key);
-        if (prev != null && target != null && orig != null
+        if (prev != null && target != null
                 && target.getBackground() instanceof ScribeKeyDrawable) {
             target.setBackground(orig);
+        }
+        Map<View, Drawable> innerSaved = originalInnerBackgrounds.remove(key);
+        if (innerSaved != null) {
+            for (Map.Entry<View, Drawable> e : innerSaved.entrySet()) {
+                View v = e.getKey();
+                if (v != null && v.getBackground() == null) {
+                    v.setBackground(e.getValue());
+                }
+            }
         }
     }
 
@@ -934,6 +979,24 @@ public final class ScribeBoardStudioRuntime {
         if (current == null || current.getVisibility() != View.VISIBLE) {
             return;
         }
+        if (current instanceof ImageView) {
+            // Center action/modifier icons (Enter arrow, Shift, Backspace, Globe) inside resized full-height boxes
+            if (hasCustomBox && hasValidBox && current.getWidth() > 0 && current.getHeight() > 0) {
+                int[] ivOff = offsetRelativeTo(current, keyRoot);
+                float ivCenterY = ivOff[1] + current.getHeight() * 0.5f;
+                float boxCenterY = (boxT + boxB) * 0.5f;
+                float shiftY = boxCenterY - ivCenterY;
+                float maxShiftY = (boxB - boxT) * 0.25f;
+                shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
+                if (Math.abs(shiftY) < 1.0f) shiftY = 0f;
+                if (Math.abs(current.getTranslationY() - shiftY) > 0.25f) {
+                    current.setTranslationY(shiftY);
+                }
+            } else if (!hasCustomBox && current.getTranslationY() != 0f) {
+                current.setTranslationY(0f);
+            }
+            return;
+        }
         if (current instanceof TextView) {
             TextView tv = (TextView) current;
             Float savedOrigSize = originalTextSizes.get(tv);
@@ -985,7 +1048,7 @@ public final class ScribeBoardStudioRuntime {
                 }
             }
 
-            // 2. Geometric centering for primary labels & inside-border tucking for hint symbols
+            // 2. Pixel-accurate geometric centering for primary labels & inside-border tucking for hint symbols
             CharSequence text = tv.getText();
             boolean hasText = (text != null && text.length() > 0);
             if (!hasText) {
@@ -995,60 +1058,53 @@ public final class ScribeBoardStudioRuntime {
             if (isPrimary) {
                 if ((customFont != null || hasCustomBox) && hasValidBox
                         && tv.getWidth() > 0 && tv.getHeight() > 0) {
-                    int baseline = tv.getBaseline();
-                    if (baseline > 0) {
-                        int[] tvOff = offsetRelativeTo(tv, keyRoot);
-                        TextPaint paint = tv.getPaint();
+                    int[] tvOff = offsetRelativeTo(tv, keyRoot);
+                    TextPaint paint = tv.getPaint();
 
-                        // Shared optical reference midpoint relative to baseline so every letter in
-                        // a row sits on one razor-straight horizontal line!
-                        boolean isSingleLower = (text.length() == 1 && Character.isLowerCase(text.charAt(0)));
-                        Rect capBounds = new Rect();
-                        paint.getTextBounds("H0", 0, 2, capBounds);
-                        float capMidRelBaseline = (capBounds.top + capBounds.bottom) * 0.5f;
-                        float refMidRelBaseline;
-                        if (isSingleLower) {
-                            Rect lowerBounds = new Rect();
-                            paint.getTextBounds("nx", 0, 2, lowerBounds);
-                            float lowerMidRelBaseline = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
-                            refMidRelBaseline = (lowerMidRelBaseline * 0.60f) + (capMidRelBaseline * 0.40f);
-                        } else {
-                            refMidRelBaseline = capMidRelBaseline;
-                        }
+                    // Recover TRUE rendered baseline inside Gboard's AutoSizeTextView
+                    // (works even when mLayout == null or Gboard uses custom onDraw!)
+                    float actualBaseline = resolveTrueBaselineInTextView(tv, text, customFont);
 
-                        float glyphCenterY = tvOff[1] + baseline + refMidRelBaseline;
-                        float boxCenterY = (boxT + boxB) * 0.5f;
-                        float boxH = boxB - boxT;
-                        float shiftY = boxCenterY - glyphCenterY;
-                        float maxShiftY = boxH * 0.28f;
-                        shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
+                    boolean isSingleLower = (text.length() == 1 && Character.isLowerCase(text.charAt(0)));
+                    Rect capBounds = new Rect();
+                    paint.getTextBounds("H0", 0, 2, capBounds);
+                    float capMidRelBaseline = (capBounds.top + capBounds.bottom) * 0.5f;
+                    float refMidRelBaseline;
+                    if (isSingleLower) {
+                        Rect lowerBounds = new Rect();
+                        paint.getTextBounds("nx", 0, 2, lowerBounds);
+                        float lowerMidRelBaseline = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
+                        // Weight lowercase body heavily so a/s/e/w/z/n sit dead-center inside
+                        // each keycap while keeping every letter in the row on ONE shared baseline.
+                        refMidRelBaseline = (lowerMidRelBaseline * 0.80f) + (capMidRelBaseline * 0.20f);
+                    } else {
+                        refMidRelBaseline = capMidRelBaseline;
+                    }
 
-                        // Horizontal centering for short labels (Q..P, A..L, Z..M, 1..0)
-                        float shiftX = 0f;
-                        if (text.length() <= 2) {
-                            float tvContentCenterX = tvOff[0] + tv.getPaddingLeft()
-                                    + (tv.getWidth() - tv.getPaddingLeft() - tv.getPaddingRight()) * 0.5f;
-                            float boxCenterX = (boxL + boxR) * 0.5f;
-                            float boxW = boxR - boxL;
-                            shiftX = boxCenterX - tvContentCenterX;
-                            float maxShiftX = boxW * 0.18f;
-                            shiftX = Math.max(-maxShiftX, Math.min(maxShiftX, shiftX));
-                        }
+                    float glyphCenterY = tvOff[1] + actualBaseline + refMidRelBaseline;
+                    float boxCenterY = (boxT + boxB) * 0.5f;
+                    float boxH = boxB - boxT;
+                    float shiftY = boxCenterY - glyphCenterY;
+                    float maxShiftY = boxH * 0.35f;
+                    shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
 
-                        if (Math.abs(tv.getTranslationX() - shiftX) > 0.25f) {
-                            tv.setTranslationX(shiftX);
-                        }
-                        if (Math.abs(tv.getTranslationY() - shiftY) > 0.25f) {
-                            tv.setTranslationY(shiftY);
-                        }
-                    } else if (customFont != null) {
-                        float[] shift = computeOpticalOffset(tv, customFont);
-                        if (Math.abs(tv.getTranslationX() - shift[0]) > 0.25f) {
-                            tv.setTranslationX(shift[0]);
-                        }
-                        if (Math.abs(tv.getTranslationY() - shift[1]) > 0.25f) {
-                            tv.setTranslationY(shift[1]);
-                        }
+                    // Horizontal centering for short labels (Q..P, A..L, Z..M, 1..0)
+                    float shiftX = 0f;
+                    if (text.length() <= 2) {
+                        float tvContentCenterX = tvOff[0] + tv.getPaddingLeft()
+                                + (tv.getWidth() - tv.getPaddingLeft() - tv.getPaddingRight()) * 0.5f;
+                        float boxCenterX = (boxL + boxR) * 0.5f;
+                        float boxW = boxR - boxL;
+                        shiftX = boxCenterX - tvContentCenterX;
+                        float maxShiftX = boxW * 0.18f;
+                        shiftX = Math.max(-maxShiftX, Math.min(maxShiftX, shiftX));
+                    }
+
+                    if (Math.abs(tv.getTranslationX() - shiftX) > 0.25f) {
+                        tv.setTranslationX(shiftX);
+                    }
+                    if (Math.abs(tv.getTranslationY() - shiftY) > 0.25f) {
+                        tv.setTranslationY(shiftY);
                     }
                 } else if (customFont == null && !hasCustomBox) {
                     if (tv.getTranslationX() != 0f) tv.setTranslationX(0f);
@@ -1056,7 +1112,6 @@ public final class ScribeBoardStudioRuntime {
                 }
             } else {
                 // Secondary hint symbol (% \ | = [ ] @ # ₹ & - + ( ) * " ' : ; ! ?)
-                // Keep every hint symbol strictly tucked INSIDE the top-right border!
                 if (hasCustomBox && hasValidBox && tv.getWidth() > 0 && tv.getHeight() > 0) {
                     int[] tvOff = offsetRelativeTo(tv, keyRoot);
                     int baseline = tv.getBaseline();
@@ -1103,6 +1158,85 @@ public final class ScribeBoardStudioRuntime {
                         hintThresholdPx, density, hasValidBox, hasCustomBox, boxL, boxT, boxR, boxB);
             }
         }
+    }
+
+    /**
+     * Measures the exact rendered baseline Y inside {@code tv} (in {@code tv}'s local coordinates)
+     * by rendering {@code tv} once to a tiny scratch bitmap and inverting the glyph's painted
+     * vertical bounds. Cached per {@code (height, padTop, padBottom, textSize, font)} so every
+     * key in a row shares the exact same measurement with zero per-frame allocation.
+     */
+    private static float resolveTrueBaselineInTextView(TextView tv, CharSequence text, Typeface font) {
+        if (cachedBaselineFont != font) {
+            measuredBaselineCache.clear();
+            cachedBaselineFont = font;
+        }
+        int w = tv.getWidth();
+        int h = tv.getHeight();
+        int pt = tv.getPaddingTop();
+        int pb = tv.getPaddingBottom();
+        int sizeBucket = Math.round(tv.getTextSize() * 2f);
+        long cacheKey = (((long) h) << 36)
+                ^ (((long) (pt & 0xFF)) << 28)
+                ^ (((long) (pb & 0xFF)) << 20)
+                ^ (long) (sizeBucket & 0xFFFFF);
+
+        Float cached = measuredBaselineCache.get(cacheKey);
+        if (cached != null) {
+            return cached.floatValue();
+        }
+
+        // Measure actual drawn pixels via tv.draw(canvas) when label is visible & opaque enough
+        if (w > 4 && h > 4 && w <= 320 && h <= 240
+                && tv.getBackground() == null
+                && Color.alpha(tv.getCurrentTextColor()) >= 40) {
+            Bitmap bmp = null;
+            try {
+                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bmp);
+                tv.draw(canvas);
+                int[] pixels = new int[w * h];
+                bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+
+                int minY = h;
+                int maxY = -1;
+                for (int y = 0; y < h; y++) {
+                    int rowOff = y * w;
+                    for (int x = 0; x < w; x++) {
+                        if ((pixels[rowOff + x] >>> 24) >= 32) {
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                            break;
+                        }
+                    }
+                }
+                if (maxY >= minY) {
+                    String s = text.toString();
+                    Rect gBounds = new Rect();
+                    tv.getPaint().getTextBounds(s, 0, s.length(), gBounds);
+                    if (gBounds.height() > 0) {
+                        float drawnMidY = (minY + maxY) * 0.5f;
+                        float glyphMidRelBaseline = (gBounds.top + gBounds.bottom) * 0.5f;
+                        float trueBaseline = drawnMidY - glyphMidRelBaseline;
+                        measuredBaselineCache.put(cacheKey, Float.valueOf(trueBaseline));
+                        return trueBaseline;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (bmp != null) {
+                    bmp.recycle();
+                }
+            }
+        }
+
+        int bl = tv.getBaseline();
+        if (bl > 0) {
+            return (float) bl;
+        }
+        Paint.FontMetrics fm = tv.getPaint().getFontMetrics();
+        float contentCenterY = pt + (h - pt - pb) * 0.5f;
+        return contentCenterY - ((fm.ascent + fm.descent) * 0.5f);
     }
 
     /** Returns {@code int[]{left, top}} of {@code child} relative to {@code ancestor}. */
