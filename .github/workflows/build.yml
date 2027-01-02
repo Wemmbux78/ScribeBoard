@@ -7,13 +7,22 @@ on:
     branches: [ main ]
   workflow_dispatch:
     inputs:
+      publish_release:
+        description: 'Automatically publish ScribeBoard APK to GitHub Releases?'
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: 'Optional What is New notes for the GitHub Release'
+        required: false
+        default: ''
       gboard_download_url:
         description: 'Optional direct URL to Gboard 18.8.4 APK/APKM (leave empty to use gboard-base release)'
         required: false
         default: ''
 
 permissions:
-  contents: read
+  contents: write
   packages: read
 
 jobs:
@@ -124,7 +133,8 @@ jobs:
             echo "PIXELBOARD_KEYSTORE_PATH=tools/patcher-data/scribeboard.keystore" >> "$GITHUB_ENV"
             echo "PIXELBOARD_KEYSTORE_PASSWORD=$RESOLVED_PASS" >> "$GITHUB_ENV"
             echo "PIXELBOARD_KEYSTORE_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
-            echo "🔐 Using permanent ScribeBoard signing keystore — in-place updates enabled!"
+            echo "SCRIBEBOARD_ENABLE_UPDATER=true" >> "$GITHUB_ENV"
+            echo "🔐 Using permanent ScribeBoard signing keystore — in-app updates enabled!"
           else
             echo "🔑 No SCRIBEBOARD_KEYSTORE_B64 secret set — generating temporary signing keystore..."
             keytool -genkeypair \
@@ -139,18 +149,41 @@ jobs:
           fi
 
       - name: Patch & Sign ScribeBoard.apk
+        id: build_apk
         if: steps.fetch_gboard.outputs.has_gboard == 'true'
         run: |
+          APP_VER=$(grep -E "^version\s*=" pixelboard-patches/gradle.properties | cut -d'=' -f2 | tr -d ' ')
           ./build.sh "${{ steps.fetch_gboard.outputs.gboard_path }}"
           cp output/PixelBoard.apk output/ScribeBoard.apk
-          ls -lh output/ScribeBoard.apk
+          cp output/PixelBoard.apk "output/ScribeBoard-v${APP_VER}.apk"
+          echo "app_version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "apk_file=output/ScribeBoard-v${APP_VER}.apk" >> "$GITHUB_OUTPUT"
+          ls -lh output/ScribeBoard*.apk
 
       - name: Upload ScribeBoard.apk
         if: steps.fetch_gboard.outputs.has_gboard == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ScribeBoard-APK
-          path: output/ScribeBoard.apk
+          path: ${{ steps.build_apk.outputs.apk_file }}
+
+      - name: Publish GitHub Release (Optional 1-Click Auto-Release)
+        if: steps.fetch_gboard.outputs.has_gboard == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VER: ${{ steps.build_apk.outputs.app_version }}
+          APK_FILE: ${{ steps.build_apk.outputs.apk_file }}
+          CUSTOM_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          TAG="v${APP_VER}"
+          NOTES="${CUSTOM_NOTES:-"- ScribeBoard ${TAG} with built-in in-app updater, slim crisp custom fonts, live haptic previews, and per-key color pad."}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+            echo "✅ Updated existing release ${TAG} with ${APK_FILE}"
+          else
+            gh release create "$TAG" "$APK_FILE" --title "ScribeBoard ${TAG}" --notes "$NOTES" --latest
+            echo "🚀 Published new Latest release ${TAG}!"
+          fi
 
       - name: Build Summary Instructions
         if: steps.fetch_gboard.outputs.has_gboard != 'true'
