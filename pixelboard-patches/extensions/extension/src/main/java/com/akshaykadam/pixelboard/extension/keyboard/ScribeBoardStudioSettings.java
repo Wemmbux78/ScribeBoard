@@ -799,7 +799,20 @@ public final class ScribeBoardStudioSettings {
     }
 
     public static String formatHex(int color) {
+        int a = Color.alpha(color);
+        if (a < 255) {
+            return String.format(Locale.ROOT, "#%08X", color);
+        }
         return String.format(Locale.ROOT, "#%06X", (0xFFFFFF & color));
+    }
+
+    public static String formatRgbHex(int color) {
+        return String.format(Locale.ROOT, "#%06X", (0xFFFFFF & color));
+    }
+
+    public static int withAlpha(int color, int alpha) {
+        int a = clamp(alpha, 0, 255);
+        return (color & 0x00FFFFFF) | (a << 24);
     }
 
     public static int parseHexOrDefault(String hex, int fallback) {

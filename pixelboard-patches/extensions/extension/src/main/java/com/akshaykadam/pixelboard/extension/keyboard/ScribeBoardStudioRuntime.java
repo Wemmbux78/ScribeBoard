@@ -79,6 +79,8 @@ public final class ScribeBoardStudioRuntime {
             Collections.synchronizedMap(new WeakHashMap<TextView, Float>());
     private static final Map<TextView, Boolean> originalFakeBold =
             Collections.synchronizedMap(new WeakHashMap<TextView, Boolean>());
+    private static final Map<View, Boolean> layoutListenerAttached =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
     private static final Map<View, ValueAnimator> activeGlowAnimators =
             Collections.synchronizedMap(new WeakHashMap<View, ValueAnimator>());
 
@@ -528,144 +530,184 @@ public final class ScribeBoardStudioRuntime {
 
     private static void styleSingleKey(View key, ScribeBoardStudioSettings.ConfigSnapshot config,
             Typeface customFont) {
+        float density = key.getResources().getDisplayMetrics().density;
         float hintThresholdPx = 14.5f * key.getResources().getDisplayMetrics().scaledDensity;
-        applyFontAndCenteringRecursively(key, customFont, config.fontScalePercent, hintThresholdPx);
 
+        // Attach a lightweight layout listener once per key so resizing / shift-toggle re-centers immediately
+        if (!layoutListenerAttached.containsKey(key)) {
+            layoutListenerAttached.put(key, Boolean.TRUE);
+            key.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+                if ((r - l) != (or2 - ol) || (b - t) != (ob - ot)) {
+                    v.post(() -> {
+                        if (v.isAttachedToWindow()) {
+                            Context c = v.getContext();
+                            ScribeBoardStudioSettings.ConfigSnapshot snap = ScribeBoardStudioSettings.getConfig(c);
+                            styleSingleKey(v, snap, ScribeBoardStudioSettings.getCustomFont(c));
+                        }
+                    });
+                }
+            });
+        }
+
+        View bgTarget = findInnerBackgroundTarget(key);
+        boolean isInnerChild = (bgTarget != null);
+        if (bgTarget == null) {
+            bgTarget = key;
+        }
+
+        ScribeKeyDrawable activeDrawable = null;
         if (!config.enabled) {
             restoreOriginalKeyIfStyled(key);
-            return;
-        }
-        String token = resolveKeyToken(key);
-        String category = categorizeKey(token, key);
-        boolean bgMediaActive = config.enabled
-                && !ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(config.bgMediaMode);
-        ScribeBoardStudioSettings.KeyStyle style =
-                ScribeBoardStudioSettings.resolveKeyStyle(config, token, category);
-        if (style == null) {
-            restoreOriginalKeyIfStyled(key);
-            applyStockKeyOpacityForMedia(key, bgMediaActive, config.bgKeyOpacityPercent);
-            return;
-        }
-        clearStockKeyOpacity(key);
-
-        ScribeKeyDrawable existingDrawable = styledKeyDrawables.get(key);
-        Integer prevVer = styledKeyVersions.get(key);
-        String prevTok = styledKeyTokens.get(key);
-        if (prevVer != null && prevVer.intValue() == config.version
-                && token.equals(prevTok)
-                && (existingDrawable != null || (!style.fillEnabled && !style.borderEnabled))) {
-            return;
-        }
-
-        boolean needsCustomBackground = style.fillEnabled || style.borderEnabled;
-        if (!needsCustomBackground) {
-            restoreBackgroundOnly(key);
+            clearStockKeyOpacity(key);
         } else {
-            View bgTarget = findInnerBackgroundTarget(key);
-            boolean isInnerChild = (bgTarget != null);
-            if (bgTarget == null) {
-                bgTarget = key;
-            }
+            String token = resolveKeyToken(key);
+            String category = categorizeKey(token, key);
+            boolean bgMediaActive = !ScribeBoardStudioSettings.BG_MEDIA_NONE.equals(config.bgMediaMode);
+            ScribeBoardStudioSettings.KeyStyle style =
+                    ScribeBoardStudioSettings.resolveKeyStyle(config, token, category);
 
-            float density = key.getResources().getDisplayMetrics().density;
-            float radiusPx = config.keyRadiusDp * density;
-            // Per-key borderEnabled strictly controls whether THIS key shows a border!
-            float strokePx;
-            if (!style.borderEnabled) {
-                strokePx = 0f;
-            } else if (config.keyBorderDp <= 1) {
-                strokePx = 0.9f * density;
+            if (style == null) {
+                restoreOriginalKeyIfStyled(key);
+                applyStockKeyOpacityForMedia(key, bgMediaActive, config.bgKeyOpacityPercent);
             } else {
-                strokePx = config.keyBorderDp * density;
-            }
+                clearStockKeyOpacity(key);
 
-            int insetL, insetT, insetR, insetB;
-            Drawable currentBg = bgTarget.getBackground();
-            if (currentBg instanceof ScribeKeyDrawable) {
-                ScribeKeyDrawable prev = (ScribeKeyDrawable) currentBg;
-                if (!prev.measuredFromStock && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4
-                        && prev.stockFallback != null) {
-                    int[] m = measureVisualInsets(prev.stockFallback, bgTarget, isInnerChild, density);
-                    insetL = m[0];
-                    insetT = m[1];
-                    insetR = m[2];
-                    insetB = m[3];
-                    prev.measuredFromStock = (m[4] == 1);
+                ScribeKeyDrawable existingDrawable = styledKeyDrawables.get(key);
+                Integer prevVer = styledKeyVersions.get(key);
+                String prevTok = styledKeyTokens.get(key);
+                boolean needsRebuild = (prevVer == null || prevVer.intValue() != config.version
+                        || !token.equals(prevTok)
+                        || (existingDrawable == null && (style.fillEnabled || style.borderEnabled))
+                        || (existingDrawable != null && !existingDrawable.measuredFromStock
+                                && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4));
+
+                if (!needsRebuild) {
+                    activeDrawable = existingDrawable;
                 } else {
-                    insetL = prev.insetL;
-                    insetT = prev.insetT;
-                    insetR = prev.insetR;
-                    insetB = prev.insetB;
+                    boolean needsCustomBackground = style.fillEnabled || style.borderEnabled;
+                    if (!needsCustomBackground) {
+                        restoreBackgroundOnly(key);
+                    } else {
+                        float radiusPx = config.keyRadiusDp * density;
+                        float strokePx;
+                        if (!style.borderEnabled) {
+                            strokePx = 0f;
+                        } else if (config.keyBorderDp <= 1) {
+                            strokePx = 1.0f * density;
+                        } else {
+                            strokePx = config.keyBorderDp * density;
+                        }
+
+                        int insetL, insetT, insetR, insetB;
+                        boolean measured = false;
+                        Drawable currentBg = bgTarget.getBackground();
+                        if (currentBg instanceof ScribeKeyDrawable) {
+                            ScribeKeyDrawable prev = (ScribeKeyDrawable) currentBg;
+                            if (!prev.measuredFromStock && bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4
+                                    && prev.stockFallback != null) {
+                                int[] m = measureVisualInsets(prev.stockFallback, bgTarget, key, isInnerChild, density);
+                                insetL = m[0];
+                                insetT = m[1];
+                                insetR = m[2];
+                                insetB = m[3];
+                                measured = (m[4] == 1);
+                            } else {
+                                insetL = prev.insetL;
+                                insetT = prev.insetT;
+                                insetR = prev.insetR;
+                                insetB = prev.insetB;
+                                measured = prev.measuredFromStock;
+                            }
+                        } else {
+                            int[] m = measureVisualInsets(currentBg, bgTarget, key, isInnerChild, density);
+                            insetL = m[0];
+                            insetT = m[1];
+                            insetR = m[2];
+                            insetB = m[3];
+                            measured = (m[4] == 1);
+                        }
+
+                        if (!originalKeyBackgrounds.containsKey(key) && currentBg != null
+                                && !(currentBg instanceof ScribeKeyDrawable)) {
+                            originalKeyBackgrounds.put(key, currentBg);
+                        }
+                        Drawable stockBg = originalKeyBackgrounds.get(key);
+                        clearDuplicateBackgrounds(key, bgTarget);
+
+                        // Respect user's exact ARGB transparency directly on Fill & Border!
+                        ScribeKeyDrawable drawable;
+                        if (currentBg instanceof ScribeKeyDrawable) {
+                            drawable = (ScribeKeyDrawable) currentBg;
+                            drawable.updateStyle(style.fillEnabled, style.fillColor,
+                                    style.borderEnabled, style.borderColor,
+                                    radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
+                            drawable.measuredFromStock = measured;
+                        } else {
+                            drawable = new ScribeKeyDrawable(style.fillEnabled, style.fillColor,
+                                    style.borderEnabled, style.borderColor,
+                                    radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
+                            drawable.measuredFromStock = measured;
+                            bgTarget.setBackground(drawable);
+                        }
+                        styledKeyTargets.put(key, bgTarget);
+                        styledKeyDrawables.put(key, drawable);
+                        activeDrawable = drawable;
+                    }
+
+                    if (style.textEnabled) {
+                        int baseAlpha = Color.alpha(style.textColor);
+                        int hintAlpha = Math.max(0, Math.min(255, Math.round(baseAlpha * 0.65f)));
+                        int secondaryHintColor = (style.textColor & 0x00FFFFFF) | (hintAlpha << 24);
+                        applyForegroundColors(key, style.textColor, secondaryHintColor, hintThresholdPx);
+                    } else {
+                        restoreForegroundColors(key);
+                    }
+
+                    styledKeyVersions.put(key, Integer.valueOf(config.version));
+                    styledKeyTokens.put(key, token);
                 }
-            } else {
-                int[] m = measureVisualInsets(currentBg, bgTarget, isInnerChild, density);
-                insetL = m[0];
-                insetT = m[1];
-                insetR = m[2];
-                insetB = m[3];
             }
-
-            if (!originalKeyBackgrounds.containsKey(key) && currentBg != null
-                    && !(currentBg instanceof ScribeKeyDrawable)) {
-                originalKeyBackgrounds.put(key, currentBg);
-            }
-            Drawable stockBg = originalKeyBackgrounds.get(key);
-            clearDuplicateBackgrounds(key, bgTarget);
-
-            ScribeKeyDrawable drawable;
-            int effectiveFill = style.fillColor;
-            if (bgMediaActive && config.bgKeyOpacityPercent < 100) {
-                int fillAlpha = Math.max(200, Math.round((config.bgKeyOpacityPercent / 100f) * 255f));
-                effectiveFill = (effectiveFill & 0x00FFFFFF) | (fillAlpha << 24);
-            }
-            if (currentBg instanceof ScribeKeyDrawable) {
-                drawable = (ScribeKeyDrawable) currentBg;
-                drawable.updateStyle(style.fillEnabled, effectiveFill,
-                        style.borderEnabled, style.borderColor,
-                        radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
-            } else {
-                drawable = new ScribeKeyDrawable(style.fillEnabled, effectiveFill,
-                        style.borderEnabled, style.borderColor,
-                        radiusPx, strokePx, insetL, insetT, insetR, insetB, stockBg);
-                drawable.measuredFromStock = (bgTarget.getWidth() > 4 && bgTarget.getHeight() > 4);
-                bgTarget.setBackground(drawable);
-            }
-            styledKeyTargets.put(key, bgTarget);
-            styledKeyDrawables.put(key, drawable);
         }
 
-        if (style.textEnabled) {
-            int secondaryHintColor = (style.textColor & 0x00FFFFFF) | 0x8C000000;
-            applyForegroundColors(key, style.textColor, secondaryHintColor, hintThresholdPx);
-        } else {
-            restoreForegroundColors(key);
-        }
-
-        styledKeyVersions.put(key, Integer.valueOf(config.version));
-        styledKeyTokens.put(key, token);
+        // Always apply font, exact geometric centering inside the keycap box, and hint symbol tucking!
+        applyFontAndGeometricAlignment(key, bgTarget, activeDrawable, customFont,
+                config.fontScalePercent, hintThresholdPx, density);
     }
 
     /**
-     * Measures the exact rendered visual bounds of Gboard's stock keycap drawable (ignoring
-     * internal text padding like top-right hint offsets) so custom-colored keys like 'N'
-     * match neighboring stock keys ('B', 'M') pixel-for-pixel.
+     * Measures the exact rendered visual bounds of Gboard's stock keycap drawable.
+     * When Gboard's stock keycap is transparent (Key Borders OFF), applies identical
+     * uniform insets to both edge keys (A/L) and interior keys (S..K, Q..P, Z..M)
+     * so every key in a row has the exact same height and width.
      *
      * @return {@code int[]{insetL, insetT, insetR, insetB, measuredFlag}}
      */
-    private static int[] measureVisualInsets(Drawable drawable, View target,
+    private static int[] measureVisualInsets(Drawable drawable, View target, View key,
             boolean isInnerChild, float density) {
-        int fallbackH = isInnerChild ? 0 : Math.round(2.5f * density);
-        int fallbackV = isInnerChild ? 0 : Math.round(3.5f * density);
+        // Uniform keycap margins when Gboard's own keycap is borderless/transparent.
+        // Note: On A/L, bgTarget is an inner child whose height equals the row height (~119px),
+        // identical to S..K's SoftKeyView, so it MUST use the exact same insets unless it is
+        // already substantially inset vertically (like Enter's pill).
+        boolean alreadyVerticallyInset = isInnerChild && key != null
+                && key.getHeight() > 0 && target.getHeight() > 0
+                && (key.getHeight() - target.getHeight()) >= Math.round(6f * density);
+        int uniformH = Math.round(2.2f * density);
+        int uniformV = alreadyVerticallyInset ? 0 : Math.round(2.4f * density);
+
         if (drawable == null || drawable instanceof ScribeKeyDrawable) {
-            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+            return new int[] {uniformH, uniformV, uniformH, uniformV, 0};
         }
         if (drawable instanceof ColorDrawable) {
+            int c = ((ColorDrawable) drawable).getColor();
+            if (Color.alpha(c) < 40) {
+                return new int[] {uniformH, uniformV, uniformH, uniformV, 1};
+            }
             return new int[] {0, 0, 0, 0, 1};
         }
         int viewW = target.getWidth();
         int viewH = target.getHeight();
         if (viewW <= 4 || viewH <= 4) {
-            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+            return new int[] {uniformH, uniformV, uniformH, uniformV, 0};
         }
         int sampleW = Math.min(viewW, 160);
         int sampleH = Math.min(viewH, 160);
@@ -696,7 +738,7 @@ public final class ScribeBoardStudioRuntime {
                 }
             }
             if (maxX <= minX || maxY <= minY) {
-                return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 1};
+                return new int[] {uniformH, uniformV, uniformH, uniformV, 1};
             }
             float scaleX = (float) viewW / (float) sampleW;
             float scaleY = (float) viewH / (float) sampleH;
@@ -707,11 +749,16 @@ public final class ScribeBoardStudioRuntime {
 
             if ((viewW - insetL - insetR) < viewW * 0.55f
                     || (viewH - insetT - insetB) < viewH * 0.55f) {
-                return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 1};
+                return new int[] {uniformH, uniformV, uniformH, uniformV, 1};
+            }
+            // Clamp excessive asymmetric top inset so hint symbols never collide with top border
+            int maxTopInset = Math.round(4.5f * density);
+            if (insetT > maxTopInset && insetB < insetT) {
+                insetT = Math.min(insetT, maxTopInset);
             }
             return new int[] {insetL, insetT, insetR, insetB, 1};
         } catch (Throwable ignored) {
-            return new int[] {fallbackH, fallbackV, fallbackH, fallbackV, 0};
+            return new int[] {uniformH, uniformV, uniformH, uniformV, 0};
         } finally {
             try {
                 drawable.setBounds(prevBounds);
@@ -837,6 +884,243 @@ public final class ScribeBoardStudioRuntime {
      * Applies custom font and universal optical centering so keycap labels stay
      * dead-center regardless of the font's ascender/descender/lineGap metrics.
      */
+    /**
+     * Computes exact keycap bounding rectangle in {@code key}'s coordinate space, applies
+     * custom font (stripping Gboard fake-bold), centers primary key labels dead-center
+     * inside the keycap using live {@link TextView#getBaseline()} + glyph bounds, and
+     * tucks top-right hint symbols (% @ # ₹ & ! ?) cleanly inside the border.
+     */
+    private static void applyFontAndGeometricAlignment(View key, View bgTarget,
+            ScribeKeyDrawable activeDrawable, Typeface customFont, int fontScalePercent,
+            float hintThresholdPx, float density) {
+        // Compute keycap visual rect in `key`'s local coordinate space
+        float boxL, boxT, boxR, boxB;
+        float strokePx = 0f;
+        int[] targetOff = offsetRelativeTo(bgTarget, key);
+        int targetW = bgTarget.getWidth();
+        int targetH = bgTarget.getHeight();
+        boolean hasValidBox = (targetW > 4 && targetH > 4);
+
+        if (hasValidBox) {
+            if (activeDrawable != null) {
+                strokePx = activeDrawable.strokePx;
+                boxL = targetOff[0] + activeDrawable.insetL + strokePx;
+                boxT = targetOff[1] + activeDrawable.insetT + strokePx;
+                boxR = targetOff[0] + targetW - activeDrawable.insetR - strokePx;
+                boxB = targetOff[1] + targetH - activeDrawable.insetB - strokePx;
+            } else {
+                float padH = 2.2f * density;
+                float padV = 2.4f * density;
+                boxL = targetOff[0] + padH;
+                boxT = targetOff[1] + padV;
+                boxR = targetOff[0] + targetW - padH;
+                boxB = targetOff[1] + targetH - padV;
+            }
+            if (boxR <= boxL || boxB <= boxT) {
+                hasValidBox = false;
+            }
+        } else {
+            boxL = boxT = boxR = boxB = 0f;
+        }
+
+        walkAlignTextViews(key, key, customFont, fontScalePercent, hintThresholdPx,
+                density, hasValidBox, activeDrawable != null, boxL, boxT, boxR, boxB);
+    }
+
+    private static void walkAlignTextViews(View current, View keyRoot, Typeface customFont,
+            int fontScalePercent, float hintThresholdPx, float density,
+            boolean hasValidBox, boolean hasCustomBox,
+            float boxL, float boxT, float boxR, float boxB) {
+        if (current == null || current.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (current instanceof TextView) {
+            TextView tv = (TextView) current;
+            Float savedOrigSize = originalTextSizes.get(tv);
+            float baseSizePx = savedOrigSize != null ? savedOrigSize.floatValue() : tv.getTextSize();
+            boolean isPrimary = baseSizePx >= hintThresholdPx;
+
+            // 1. Apply or restore custom font & slim scale
+            if (customFont != null) {
+                if (!originalTypefaces.containsKey(tv)) {
+                    originalTypefaces.put(tv, tv.getTypeface());
+                }
+                if (!originalFakeBold.containsKey(tv)) {
+                    originalFakeBold.put(tv, Boolean.valueOf(tv.getPaint().isFakeBoldText()));
+                }
+                if (savedOrigSize == null && baseSizePx > 0f) {
+                    originalTextSizes.put(tv, Float.valueOf(baseSizePx));
+                }
+                if (tv.getPaint().isFakeBoldText()) {
+                    tv.getPaint().setFakeBoldText(false);
+                }
+                if (tv.getTypeface() != customFont || (tv.getTypeface() != null && tv.getTypeface().isBold())) {
+                    tv.setTypeface(customFont, Typeface.NORMAL);
+                }
+                if (isPrimary) {
+                    CharSequence cs = tv.getText();
+                    boolean isShortKeyLabel = (cs != null && cs.length() <= 2);
+                    float targetScale = isShortKeyLabel ? (fontScalePercent / 100f) : 1.0f;
+                    float targetSizePx = baseSizePx * targetScale;
+                    if (Math.abs(tv.getTextSize() - targetSizePx) > 0.5f) {
+                        tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetSizePx);
+                    }
+                    if (tv.getIncludeFontPadding()) {
+                        tv.setIncludeFontPadding(false);
+                    }
+                }
+            } else if (originalTypefaces.containsKey(tv)) {
+                Typeface orig = originalTypefaces.remove(tv);
+                Boolean origBold = originalFakeBold.remove(tv);
+                Float origSize = originalTextSizes.remove(tv);
+                if (origBold != null) {
+                    tv.getPaint().setFakeBoldText(origBold.booleanValue());
+                }
+                tv.setTypeface(orig);
+                if (origSize != null && Math.abs(tv.getTextSize() - origSize.floatValue()) > 0.5f) {
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, origSize.floatValue());
+                }
+                if (isPrimary && !tv.getIncludeFontPadding()) {
+                    tv.setIncludeFontPadding(true);
+                }
+            }
+
+            // 2. Geometric centering for primary labels & inside-border tucking for hint symbols
+            CharSequence text = tv.getText();
+            boolean hasText = (text != null && text.length() > 0);
+            if (!hasText) {
+                return;
+            }
+
+            if (isPrimary) {
+                if ((customFont != null || hasCustomBox) && hasValidBox
+                        && tv.getWidth() > 0 && tv.getHeight() > 0) {
+                    int baseline = tv.getBaseline();
+                    if (baseline > 0) {
+                        int[] tvOff = offsetRelativeTo(tv, keyRoot);
+                        TextPaint paint = tv.getPaint();
+
+                        // Shared optical reference midpoint relative to baseline so every letter in
+                        // a row sits on one razor-straight horizontal line!
+                        boolean isSingleLower = (text.length() == 1 && Character.isLowerCase(text.charAt(0)));
+                        Rect capBounds = new Rect();
+                        paint.getTextBounds("H0", 0, 2, capBounds);
+                        float capMidRelBaseline = (capBounds.top + capBounds.bottom) * 0.5f;
+                        float refMidRelBaseline;
+                        if (isSingleLower) {
+                            Rect lowerBounds = new Rect();
+                            paint.getTextBounds("nx", 0, 2, lowerBounds);
+                            float lowerMidRelBaseline = (lowerBounds.top + lowerBounds.bottom) * 0.5f;
+                            refMidRelBaseline = (lowerMidRelBaseline * 0.60f) + (capMidRelBaseline * 0.40f);
+                        } else {
+                            refMidRelBaseline = capMidRelBaseline;
+                        }
+
+                        float glyphCenterY = tvOff[1] + baseline + refMidRelBaseline;
+                        float boxCenterY = (boxT + boxB) * 0.5f;
+                        float boxH = boxB - boxT;
+                        float shiftY = boxCenterY - glyphCenterY;
+                        float maxShiftY = boxH * 0.28f;
+                        shiftY = Math.max(-maxShiftY, Math.min(maxShiftY, shiftY));
+
+                        // Horizontal centering for short labels (Q..P, A..L, Z..M, 1..0)
+                        float shiftX = 0f;
+                        if (text.length() <= 2) {
+                            float tvContentCenterX = tvOff[0] + tv.getPaddingLeft()
+                                    + (tv.getWidth() - tv.getPaddingLeft() - tv.getPaddingRight()) * 0.5f;
+                            float boxCenterX = (boxL + boxR) * 0.5f;
+                            float boxW = boxR - boxL;
+                            shiftX = boxCenterX - tvContentCenterX;
+                            float maxShiftX = boxW * 0.18f;
+                            shiftX = Math.max(-maxShiftX, Math.min(maxShiftX, shiftX));
+                        }
+
+                        if (Math.abs(tv.getTranslationX() - shiftX) > 0.25f) {
+                            tv.setTranslationX(shiftX);
+                        }
+                        if (Math.abs(tv.getTranslationY() - shiftY) > 0.25f) {
+                            tv.setTranslationY(shiftY);
+                        }
+                    } else if (customFont != null) {
+                        float[] shift = computeOpticalOffset(tv, customFont);
+                        if (Math.abs(tv.getTranslationX() - shift[0]) > 0.25f) {
+                            tv.setTranslationX(shift[0]);
+                        }
+                        if (Math.abs(tv.getTranslationY() - shift[1]) > 0.25f) {
+                            tv.setTranslationY(shift[1]);
+                        }
+                    }
+                } else if (customFont == null && !hasCustomBox) {
+                    if (tv.getTranslationX() != 0f) tv.setTranslationX(0f);
+                    if (tv.getTranslationY() != 0f) tv.setTranslationY(0f);
+                }
+            } else {
+                // Secondary hint symbol (% \ | = [ ] @ # ₹ & - + ( ) * " ' : ; ! ?)
+                // Keep every hint symbol strictly tucked INSIDE the top-right border!
+                if (hasCustomBox && hasValidBox && tv.getWidth() > 0 && tv.getHeight() > 0) {
+                    int[] tvOff = offsetRelativeTo(tv, keyRoot);
+                    int baseline = tv.getBaseline();
+                    float glyphTopInKey;
+                    if (baseline > 0) {
+                        Rect hBounds = new Rect();
+                        String s = text.toString();
+                        tv.getPaint().getTextBounds(s, 0, Math.min(s.length(), 4), hBounds);
+                        glyphTopInKey = tvOff[1] + baseline + hBounds.top;
+                    } else {
+                        glyphTopInKey = tvOff[1] + tv.getPaddingTop();
+                    }
+
+                    float desiredMinTop = boxT + (2.8f * density);
+                    float tuckY = 0f;
+                    if (glyphTopInKey < desiredMinTop) {
+                        tuckY = Math.min(8f * density, desiredMinTop - glyphTopInKey);
+                    }
+
+                    float viewRightInKey = tvOff[0] + tv.getWidth() - tv.getPaddingRight();
+                    float desiredMaxRight = boxR - (3.0f * density);
+                    float tuckX = 0f;
+                    if (viewRightInKey > desiredMaxRight) {
+                        tuckX = -Math.min(8f * density, viewRightInKey - desiredMaxRight);
+                    }
+
+                    if (Math.abs(tv.getTranslationY() - tuckY) > 0.25f) {
+                        tv.setTranslationY(tuckY);
+                    }
+                    if (Math.abs(tv.getTranslationX() - tuckX) > 0.25f) {
+                        tv.setTranslationX(tuckX);
+                    }
+                } else {
+                    if (tv.getTranslationX() != 0f) tv.setTranslationX(0f);
+                    if (tv.getTranslationY() != 0f) tv.setTranslationY(0f);
+                }
+            }
+            return;
+        }
+        if (current instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) current;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                walkAlignTextViews(g.getChildAt(i), keyRoot, customFont, fontScalePercent,
+                        hintThresholdPx, density, hasValidBox, hasCustomBox, boxL, boxT, boxR, boxB);
+            }
+        }
+    }
+
+    /** Returns {@code int[]{left, top}} of {@code child} relative to {@code ancestor}. */
+    private static int[] offsetRelativeTo(View child, View ancestor) {
+        int left = 0;
+        int top = 0;
+        View cur = child;
+        int guard = 0;
+        while (cur != null && cur != ancestor && guard < 12) {
+            left += cur.getLeft();
+            top += cur.getTop();
+            Object p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
+            guard++;
+        }
+        return new int[] {left, top};
+    }
+
     private static void applyFontAndCenteringRecursively(View view, Typeface customFont,
             int fontScalePercent, float hintThresholdPx) {
         if (view instanceof TextView) {
@@ -1094,7 +1378,7 @@ public final class ScribeBoardStudioRuntime {
         private boolean borderEnabled;
         private int baseBorder;
         private float radiusPx;
-        private float strokePx;
+        float strokePx;
         int insetL;
         int insetT;
         int insetR;

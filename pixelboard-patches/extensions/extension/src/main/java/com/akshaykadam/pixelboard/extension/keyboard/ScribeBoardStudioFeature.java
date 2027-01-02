@@ -154,14 +154,14 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
         themeRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Per-Key Color Painter",
-                "Tap any key (7, N, Space, Enter...) to pick Fill, Border & Label colors with toggles ("
+                "Tap any key (7, N, Space, Enter...) to pick Fill, Border & Label colors + transparency ("
                         + cfg.overrides.size() + " custom)",
                 cfg.enabled,
                 () -> openKeyboardPainterDialog(host)));
 
         themeRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Quick Group Painter",
-                "Paint All Numbers, All Letters, or All Modifiers in one tap",
+                "Paint All Numbers, All Letters, or All Modifiers with color pad & transparency bars",
                 cfg.enabled,
                 () -> openGroupPainterChooser(host)));
 
@@ -675,6 +675,11 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     current != null ? current.borderColor : 0xFFFFFFFF,
                     current != null ? current.textColor : 0xFFFFFFFF
             };
+            final int[] alphaState = new int[] {
+                    Color.alpha(colorState[0]),
+                    Color.alpha(colorState[1]),
+                    Color.alpha(colorState[2])
+            };
             final int[] activeTab = new int[] {0};
             final boolean[] updatingHexProgrammatically = new boolean[] {false};
 
@@ -682,26 +687,33 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             LinearLayout root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setFocusableInTouchMode(true);
-            root.requestFocus(); // Prevents soft keyboard from auto-popping over the color pad
+            root.requestFocus();
             int pad = dp(ctx, 14);
             root.setPadding(pad, dp(ctx, 10), pad, pad);
             scroll.addView(root);
 
-            // 1. Live Key Preview
+            // 1. Live Key Preview over subtle checkerboard so transparency is visible live!
+            LinearLayout previewStage = new LinearLayout(ctx);
+            previewStage.setGravity(Gravity.CENTER);
+            previewStage.setBackground(new CheckerboardDrawable(dp(ctx, 8), dp(ctx, 12)));
+            LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(
+                    dp(ctx, 176), dp(ctx, 72));
+            stageLp.gravity = Gravity.CENTER_HORIZONTAL;
+            stageLp.bottomMargin = dp(ctx, 12);
+            previewStage.setLayoutParams(stageLp);
+            root.addView(previewStage);
+
             TextView preview = new TextView(ctx);
             preview.setText(prettyKeyLabel(token));
             preview.setGravity(Gravity.CENTER);
             preview.setIncludeFontPadding(false);
             preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
             if (customFont != null) {
-                preview.setTypeface(customFont);
+                preview.setTypeface(customFont, Typeface.NORMAL);
+                preview.getPaint().setFakeBoldText(false);
             }
-            LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
-                    dp(ctx, 148), dp(ctx, 56));
-            prevLp.gravity = Gravity.CENTER_HORIZONTAL;
-            prevLp.bottomMargin = dp(ctx, 12);
-            preview.setLayoutParams(prevLp);
-            root.addView(preview);
+            preview.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 148), dp(ctx, 56)));
+            previewStage.addView(preview);
 
             // 2. Three clean tab buttons: [ Fill ] [ Border ] [ Label ]
             final String[] tabNames = new String[] {"Fill", "Border", "Label"};
@@ -752,27 +764,58 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             toggleRow.addView(propertySwitch);
             root.addView(toggleRow);
 
-            // 4. Interactive Color Pad Container (dimmed/hidden when current property is OFF)
+            // 4. Interactive Color Pad + Hue Bar + Transparency Bar Container
             LinearLayout pickerBody = new LinearLayout(ctx);
             pickerBody.setOrientation(LinearLayout.VERTICAL);
             root.addView(pickerBody);
 
             final float[] currentHsv = new float[] {0f, 1f, 1f};
-            Color.colorToHSV(colorState[0], currentHsv);
+            Color.colorToHSV(colorState[0] | 0xFF000000, currentHsv);
 
             final ColorPadView colorPad = new ColorPadView(ctx);
             LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 155));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 148));
             padLp.bottomMargin = dp(ctx, 10);
             colorPad.setLayoutParams(padLp);
             pickerBody.addView(colorPad);
 
             final HueBarView hueBar = new HueBarView(ctx);
             LinearLayout.LayoutParams hueLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 28));
-            hueLp.bottomMargin = dp(ctx, 12);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 26));
+            hueLp.bottomMargin = dp(ctx, 10);
             hueBar.setLayoutParams(hueLp);
             pickerBody.addView(hueBar);
+
+            // Transparency / Opacity Label + Interactive Alpha Bar (independent per Fill/Border/Label!)
+            LinearLayout alphaLabelRow = new LinearLayout(ctx);
+            alphaLabelRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams alLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            alLp.bottomMargin = dp(ctx, 4);
+            alphaLabelRow.setLayoutParams(alLp);
+
+            TextView alphaTitle = new TextView(ctx);
+            alphaTitle.setText("Opacity (Transparency)");
+            alphaTitle.setTextColor(0xFFCCCCCC);
+            alphaTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            alphaTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            alphaTitle.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            alphaLabelRow.addView(alphaTitle);
+
+            final TextView alphaValueLabel = new TextView(ctx);
+            alphaValueLabel.setTextColor(0xFF60A5FA);
+            alphaValueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            alphaValueLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            alphaLabelRow.addView(alphaValueLabel);
+            pickerBody.addView(alphaLabelRow);
+
+            final AlphaBarView alphaBar = new AlphaBarView(ctx);
+            LinearLayout.LayoutParams alphaBarLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 26));
+            alphaBarLp.bottomMargin = dp(ctx, 12);
+            alphaBar.setLayoutParams(alphaBarLp);
+            pickerBody.addView(alphaBar);
 
             // Quick 12 Swatches (2 rows of 6)
             final Runnable[] refreshUiHolder = new Runnable[1];
@@ -801,7 +844,10 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     swatch.setLayoutParams(slp);
                     swatch.setOnClickListener(v -> {
                         int t = activeTab[0];
-                        colorState[t] = swatchColor;
+                        if (alphaState[t] == 0) {
+                            alphaState[t] = 255;
+                        }
+                        colorState[t] = ScribeBoardStudioSettings.withAlpha(swatchColor, alphaState[t]);
                         enabledState[t] = true;
                         Color.colorToHSV(swatchColor, currentHsv);
                         if (refreshUiHolder[0] != null) refreshUiHolder[0].run();
@@ -811,9 +857,9 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 pickerBody.addView(swatchRow);
             }
 
-            // Hex input box with live sync
+            // Hex input box (#RRGGBB or #AARRGGBB) with live sync
             final EditText hexInput = new EditText(ctx);
-            hexInput.setHint("#RRGGBB");
+            hexInput.setHint("#RRGGBB or #AARRGGBB");
             hexInput.setSingleLine(true);
             hexInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
             LinearLayout.LayoutParams hexLp = new LinearLayout.LayoutParams(
@@ -822,20 +868,24 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             hexInput.setLayoutParams(hexLp);
             pickerBody.addView(hexInput);
 
-            Runnable refreshUi = () -> {
-                int t = activeTab[0];
-                // Update Live Key Preview
+            Runnable updatePreviewOnly = () -> {
                 GradientDrawable pGd = new GradientDrawable();
-                pGd.setColor(enabledState[0] ? colorState[0] : 0xFF1E1E22);
+                pGd.setColor(enabledState[0] ? colorState[0] : Color.TRANSPARENT);
                 pGd.setCornerRadius(dp(ctx, cfg.keyRadiusDp));
                 pGd.setStroke(enabledState[1] ? dp(ctx, Math.max(1, cfg.keyBorderDp)) : 0, colorState[1]);
                 preview.setBackground(pGd);
                 preview.setTextColor(enabledState[2] ? colorState[2] : 0xFFE5E5EA);
+            };
 
-                // Update Tabs
+            Runnable refreshUi = () -> {
+                int t = activeTab[0];
+                updatePreviewOnly.run();
+
                 for (int i = 0; i < 3; i++) {
                     boolean selected = (i == t);
-                    tabViews[i].setText(tabNames[i] + (enabledState[i] ? " •" : " (Off)"));
+                    int pct = Math.round((alphaState[i] / 255f) * 100f);
+                    String suffix = !enabledState[i] ? " (Off)" : (pct < 100 ? (" " + pct + "%") : " •");
+                    tabViews[i].setText(tabNames[i] + suffix);
                     GradientDrawable tGd = new GradientDrawable();
                     tGd.setCornerRadius(dp(ctx, 18));
                     tGd.setColor(selected ? 0xFF334155 : 0xFF1E2026);
@@ -844,7 +894,6 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     tabViews[i].setTextColor(selected ? Color.WHITE : 0xFFAAAAAA);
                 }
 
-                // Update Switch & Picker visibility
                 toggleLabel.setText(toggleTitles[t]);
                 propertySwitch.setOnCheckedChangeListener(null);
                 propertySwitch.setChecked(enabledState[t]);
@@ -855,9 +904,13 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
 
                 pickerBody.setVisibility(enabledState[t] ? View.VISIBLE : View.GONE);
 
-                // Sync Color Pad + Hue Bar + Hex Input
                 colorPad.setHsv(currentHsv[0], currentHsv[1], currentHsv[2]);
                 hueBar.setHue(currentHsv[0]);
+
+                int opaqueRgb = colorState[t] | 0xFF000000;
+                alphaBar.setColorAndAlpha(opaqueRgb, alphaState[t]);
+                int opacityPct = Math.round((alphaState[t] / 255f) * 100f);
+                alphaValueLabel.setText(opacityPct + "%");
 
                 String formatted = ScribeBoardStudioSettings.formatHex(colorState[t]);
                 if (!formatted.equalsIgnoreCase(hexInput.getText().toString().trim())) {
@@ -873,7 +926,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 final int tabIndex = i;
                 tabViews[i].setOnClickListener(v -> {
                     activeTab[0] = tabIndex;
-                    Color.colorToHSV(colorState[tabIndex], currentHsv);
+                    Color.colorToHSV(colorState[tabIndex] | 0xFF000000, currentHsv);
                     refreshUi.run();
                 });
             }
@@ -882,7 +935,8 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                 currentHsv[1] = sat;
                 currentHsv[2] = val;
                 int t = activeTab[0];
-                colorState[t] = Color.HSVToColor(currentHsv);
+                int rgb = Color.HSVToColor(currentHsv);
+                colorState[t] = ScribeBoardStudioSettings.withAlpha(rgb, alphaState[t]);
                 enabledState[t] = true;
                 refreshUi.run();
             });
@@ -890,7 +944,16 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             hueBar.setOnHueChangedListener(hue -> {
                 currentHsv[0] = hue;
                 int t = activeTab[0];
-                colorState[t] = Color.HSVToColor(currentHsv);
+                int rgb = Color.HSVToColor(currentHsv);
+                colorState[t] = ScribeBoardStudioSettings.withAlpha(rgb, alphaState[t]);
+                enabledState[t] = true;
+                refreshUi.run();
+            });
+
+            alphaBar.setOnAlphaChangedListener(alpha -> {
+                int t = activeTab[0];
+                alphaState[t] = alpha;
+                colorState[t] = ScribeBoardStudioSettings.withAlpha(colorState[t], alpha);
                 enabledState[t] = true;
                 refreshUi.run();
             });
@@ -905,21 +968,23 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
                     if (updatingHexProgrammatically[0] || s == null) return;
                     String raw = s.toString().trim();
                     if (raw.startsWith("#")) raw = raw.substring(1);
-                    if (raw.length() == 6) {
+                    if (raw.length() == 6 || raw.length() == 8) {
                         try {
                             int parsed = Color.parseColor("#" + raw);
                             int t = activeTab[0];
-                            colorState[t] = parsed;
+                            if (raw.length() == 8) {
+                                alphaState[t] = Color.alpha(parsed);
+                                colorState[t] = parsed;
+                            } else {
+                                colorState[t] = ScribeBoardStudioSettings.withAlpha(parsed, alphaState[t]);
+                            }
                             enabledState[t] = true;
-                            Color.colorToHSV(parsed, currentHsv);
+                            Color.colorToHSV(colorState[t] | 0xFF000000, currentHsv);
                             colorPad.setHsv(currentHsv[0], currentHsv[1], currentHsv[2]);
                             hueBar.setHue(currentHsv[0]);
-                            GradientDrawable pGd = new GradientDrawable();
-                            pGd.setColor(enabledState[0] ? colorState[0] : 0xFF1E1E22);
-                            pGd.setCornerRadius(dp(ctx, cfg.keyRadiusDp));
-                            pGd.setStroke(enabledState[1] ? dp(ctx, Math.max(1, cfg.keyBorderDp)) : 0, colorState[1]);
-                            preview.setBackground(pGd);
-                            preview.setTextColor(enabledState[2] ? colorState[2] : 0xFFE5E5EA);
+                            alphaBar.setColorAndAlpha(colorState[t] | 0xFF000000, alphaState[t]);
+                            alphaValueLabel.setText(Math.round((alphaState[t] / 255f) * 100f) + "%");
+                            updatePreviewOnly.run();
                         } catch (Throwable ignored) {
                         }
                     }
@@ -1147,6 +1212,181 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
         }
     }
 
+    /** Transparency / Opacity slider bar with live checkerboard preview behind the color gradient. */
+    private static final class AlphaBarView extends View {
+        interface OnAlphaChangedListener {
+            void onChanged(int alpha);
+        }
+
+        private final Paint checkerLight = new Paint();
+        private final Paint checkerDark = new Paint();
+        private final Paint gradPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final android.graphics.Path clipPath = new android.graphics.Path();
+        private final float radiusPx;
+        private final float tilePx;
+
+        private int rgbColor = 0xFFFFFFFF;
+        private int alphaValue = 255;
+        private OnAlphaChangedListener listener;
+
+        AlphaBarView(Context context) {
+            super(context);
+            float d = context.getResources().getDisplayMetrics().density;
+            radiusPx = 12f * d;
+            tilePx = Math.max(4f, 6f * d);
+            checkerLight.setColor(0xFF4B5563);
+            checkerDark.setColor(0xFF1F2937);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(1.0f * d);
+            borderPaint.setColor(0x66FFFFFF);
+            thumbPaint.setStyle(Paint.Style.FILL);
+            thumbPaint.setColor(Color.WHITE);
+            thumbStroke.setStyle(Paint.Style.STROKE);
+            thumbStroke.setStrokeWidth(1.5f * d);
+            thumbStroke.setColor(0xAA000000);
+        }
+
+        void setOnAlphaChangedListener(OnAlphaChangedListener l) {
+            this.listener = l;
+        }
+
+        void setColorAndAlpha(int opaqueRgb, int alpha) {
+            int cleanRgb = opaqueRgb | 0xFF000000;
+            int clampedA = Math.max(0, Math.min(255, alpha));
+            boolean rgbChanged = (this.rgbColor != cleanRgb);
+            this.rgbColor = cleanRgb;
+            this.alphaValue = clampedA;
+            if (rgbChanged && rect.width() > 0) {
+                rebuildShader();
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            float padX = getResources().getDisplayMetrics().density * 8f;
+            float padY = getResources().getDisplayMetrics().density * 4f;
+            rect.set(padX, padY, w - padX, h - padY);
+            clipPath.reset();
+            clipPath.addRoundRect(rect, radiusPx, radiusPx, android.graphics.Path.Direction.CW);
+            if (rect.width() > 0) {
+                rebuildShader();
+            }
+        }
+
+        private void rebuildShader() {
+            int clearColor = rgbColor & 0x00FFFFFF;
+            gradPaint.setShader(new LinearGradient(
+                    rect.left, 0f, rect.right, 0f,
+                    clearColor, rgbColor, Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (rect.isEmpty()) return;
+            int save = canvas.save();
+            canvas.clipPath(clipPath);
+            for (float y = rect.top; y < rect.bottom; y += tilePx) {
+                int row = (int) ((y - rect.top) / tilePx);
+                for (float x = rect.left; x < rect.right; x += tilePx) {
+                    int col = (int) ((x - rect.left) / tilePx);
+                    Paint p = ((row + col) % 2 == 0) ? checkerLight : checkerDark;
+                    canvas.drawRect(x, y, Math.min(rect.right, x + tilePx),
+                            Math.min(rect.bottom, y + tilePx), p);
+                }
+            }
+            canvas.drawRect(rect, gradPaint);
+            canvas.restoreToCount(save);
+            canvas.drawRoundRect(rect, radiusPx, radiusPx, borderPaint);
+
+            float cx = rect.left + (alphaValue / 255f) * rect.width();
+            float cy = rect.centerY();
+            float r = rect.height() * 0.58f;
+            canvas.drawCircle(cx, cy, r, thumbPaint);
+            canvas.drawCircle(cx, cy, r, thumbStroke);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
+                ViewParent parent = getParent();
+                if (parent != null) {
+                    parent.requestDisallowInterceptTouchEvent(true);
+                }
+                if (rect.width() > 0) {
+                    float frac = Math.max(0f, Math.min(1f, (event.getX() - rect.left) / rect.width()));
+                    alphaValue = Math.round(frac * 255f);
+                    invalidate();
+                    if (listener != null) {
+                        listener.onChanged(alphaValue);
+                    }
+                }
+                return true;
+            }
+            return super.onTouchEvent(event);
+        }
+    }
+
+    /** Subtle rounded checkerboard backdrop so key preview transparency is immediately visible. */
+    private static final class CheckerboardDrawable extends android.graphics.drawable.Drawable {
+        private final Paint light = new Paint();
+        private final Paint dark = new Paint();
+        private final android.graphics.Path clipPath = new android.graphics.Path();
+        private final RectF boundsF = new RectF();
+        private final int tilePx;
+        private final float radiusPx;
+
+        CheckerboardDrawable(int tilePx, int radiusPx) {
+            this.tilePx = Math.max(6, tilePx);
+            this.radiusPx = radiusPx;
+            light.setColor(0xFF2D313A);
+            dark.setColor(0xFF1A1D24);
+        }
+
+        @Override
+        protected void onBoundsChange(android.graphics.Rect bounds) {
+            super.onBoundsChange(bounds);
+            boundsF.set(bounds);
+            clipPath.reset();
+            clipPath.addRoundRect(boundsF, radiusPx, radiusPx, android.graphics.Path.Direction.CW);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            if (b.isEmpty()) return;
+            int save = canvas.save();
+            canvas.clipPath(clipPath);
+            for (int y = b.top; y < b.bottom; y += tilePx) {
+                int r = (y - b.top) / tilePx;
+                for (int x = b.left; x < b.right; x += tilePx) {
+                    int c = (x - b.left) / tilePx;
+                    canvas.drawRect(x, y, Math.min(b.right, x + tilePx),
+                            Math.min(b.bottom, y + tilePx), ((r + c) % 2 == 0) ? light : dark);
+                }
+            }
+            canvas.restoreToCount(save);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {}
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {}
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return android.graphics.PixelFormat.OPAQUE;
+        }
+    }
+
     private void openHapticPreviewDialog(GboardPatchesSettingsContract.FeatureHost host) {
         GboardPatchesSettingsContract.showManagedDialog(host, onDismiss -> {
             Context ctx = host != null ? host.getContext() : null;
@@ -1296,7 +1536,7 @@ public final class ScribeBoardStudioFeature implements GboardPatchesSettingsCont
             }
         } catch (Throwable ignored) {
         }
-        return "1.4.5";
+        return "1.4.6";
     }
 
     private static String bgMediaStatusLabel(ScribeBoardStudioSettings.ConfigSnapshot cfg) {
