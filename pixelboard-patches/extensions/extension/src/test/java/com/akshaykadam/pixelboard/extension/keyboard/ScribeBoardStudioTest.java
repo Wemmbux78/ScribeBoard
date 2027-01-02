@@ -109,4 +109,21 @@ public final class ScribeBoardStudioTest {
                 new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0}));
         assertEquals(5000, ScribeBoardBackgroundMediaRuntime.VIDEO_LOOP_LIMIT_MS);
     }
+
+    @Test
+    public void argbTransparencyPreservedInFormatAndParseOverrides() {
+        int translucentRed = ScribeBoardStudioSettings.withAlpha(0xFFC62828, 128);
+        String hex = ScribeBoardStudioSettings.formatHex(translucentRed);
+        assertEquals("#80C62828", hex);
+        assertEquals("#C62828", ScribeBoardStudioSettings.formatHex(0xFFC62828));
+
+        String json = "{\"a\":{\"fe\":true,\"f\":\"#80C62828\",\"be\":true,\"b\":\"#66FFFFFF\",\"te\":true,\"t\":\"#CCFFFFFF\"}}";
+        Map<String, ScribeBoardStudioSettings.KeyStyle> parsed =
+                ScribeBoardStudioSettings.parseOverrides(json);
+        ScribeBoardStudioSettings.KeyStyle keyA = parsed.get("a");
+        assertNotNull(keyA);
+        assertEquals(0x80C62828, keyA.fillColor);
+        assertEquals(0x66FFFFFF, keyA.borderColor);
+        assertEquals(0xCCFFFFFF, keyA.textColor);
+    }
 }
